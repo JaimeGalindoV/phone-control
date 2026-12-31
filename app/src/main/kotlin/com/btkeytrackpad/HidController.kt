@@ -19,17 +19,21 @@ import com.btkeytrackpad.core.HostLeds
 import com.btkeytrackpad.core.InputSink
 import com.btkeytrackpad.core.KeyFrame
 import com.btkeytrackpad.core.OutReport
+import com.btkeytrackpad.core.PadScheduler
+import com.btkeytrackpad.core.PadSink
+import com.btkeytrackpad.core.PadState
 import com.btkeytrackpad.core.ReportScheduler
 import com.btkeytrackpad.core.SendOutcome
 import java.util.concurrent.Executor
 
 /**
  * The only class that talks to [BluetoothHidDevice]. Everything runs in order on one thread of its own, which also
- * owns the [ReportScheduler], so a release always reaches the laptop before the disconnection that follows it.
+ * owns the [ReportScheduler] and the [PadScheduler], so a release always reaches the laptop before the disconnection that follows it.
  * Events come out on the main thread.
  */
 @SuppressLint("MissingPermission") // every call goes through guard()
-class HidController(context: Context, private val adapter: BluetoothAdapter?, private val listener: Listener) : InputSink {
+class HidController(context: Context, private val adapter: BluetoothAdapter?, private val listener: Listener) :
+    InputSink, PadSink {
     interface Listener {
         fun onConnEvent(event: ConnEvent)
         fun onLeds(leds: HostLeds)
@@ -53,6 +57,10 @@ class HidController(context: Context, private val adapter: BluetoothAdapter?, pr
     private var bootMode = false
     private var leds: Byte = 0
     private val scheduler = ReportScheduler()
+    private val pad = PadScheduler()
+
+    /** The controller has been used on this link. Until then a laptop that only knows the keyboard gets no report 3. */
+    private var padUsed = false
     private var ticking = false
     private var lastTick = 0L
 
@@ -145,7 +153,13 @@ class HidController(context: Context, private val adapter: BluetoothAdapter?, pr
 
     private fun deactivate() {
         active = null
+        padUsed = false
+        clearInput()
+    }
+
+    private fun clearInput() {
         scheduler.clear()
+        pad.clear()
     }
 
     fun close() {
@@ -161,11 +175,20 @@ class HidController(context: Context, private val adapter: BluetoothAdapter?, pr
     override fun scroll(wheel: Int, pan: Int) = queue { scheduler.scroll(wheel, pan) }
     override fun button(button: Int, down: Boolean) = queue { scheduler.button(button, down) }
     override fun releaseAll() = run {
-        sendReleases()
+        if (active != null) sendAll(scheduler.releaseAll())
         keepTicking()
     }
     override fun releaseMouse() = run {
         if (active != null) sendAll(scheduler.releaseMouse())
+        keepTicking()
+    }
+
+    override fun pad(state: PadState) = queue { pad.submit(state) }
+    override fun releasePad() = run {
+        if (active != null) {
+            padUsed = true
+            sendPad(pad.releaseAll())
+        }
         keepTicking()
     }
 
@@ -178,7 +201,7 @@ class HidController(context: Context, private val adapter: BluetoothAdapter?, pr
 
     /** Schedules the next tick if there is work: never less than 8 ms after the last one, also after a pause. */
     private fun keepTicking() {
-        if (ticking || active == null || !scheduler.hasWork()) return
+        if (ticking || active == null || !(scheduler.hasWork() || pad.hasWork())) return
         ticking = true
         hid.postAtTime(tick, maxOf(SystemClock.uptimeMillis(), lastTick + TICK_MS))
     }
@@ -187,13 +210,25 @@ class HidController(context: Context, private val adapter: BluetoothAdapter?, pr
         override fun run() {
             lastTick = SystemClock.uptimeMillis()
             sendAll(scheduler.tick(lastTick))
+            pad.tick(lastTick)?.let(::sendPad)
             ticking = false
             keepTicking()
         }
     }
 
     private fun sendReleases() {
-        if (active == null) scheduler.clear() else sendAll(scheduler.releaseAll())
+        if (active == null) return clearInput()
+        sendAll(scheduler.releaseAll())
+        if (padUsed) sendPad(pad.releaseAll())
+    }
+
+    private fun sendPad(report: OutReport) {
+        if (pad.onSendResult(guard(false) { send(report) }) == SendOutcome.STALLED) stalled()
+    }
+
+    private fun stalled() {
+        clearInput()
+        emit(ConnEvent.SendStalled)
     }
 
     private fun sendAll(reports: List<OutReport>) {
@@ -208,8 +243,7 @@ class HidController(context: Context, private val adapter: BluetoothAdapter?, pr
                 }
                 SendOutcome.RECOVERED -> main.post { listener.onInputLost() }
                 SendOutcome.STALLED -> {
-                    scheduler.clear()
-                    emit(ConnEvent.SendStalled)
+                    stalled()
                     return
                 }
             }
@@ -218,6 +252,7 @@ class HidController(context: Context, private val adapter: BluetoothAdapter?, pr
 
     private fun send(report: OutReport): Boolean {
         val device = active ?: return false
+        if (bootMode && report.id == HidDescriptor.ID_PAD) return true // does not exist there, so it is not a failure
         val data = if (bootMode && report.id == HidDescriptor.ID_MOUSE) report.data.copyOf(BOOT_MOUSE_SIZE) else report.data
         return proxy?.sendReport(device, report.id, data) == true
     }
@@ -268,6 +303,7 @@ class HidController(context: Context, private val adapter: BluetoothAdapter?, pr
         override fun onGetReport(device: BluetoothDevice, type: Byte, id: Byte, bufferSize: Int) = guard(Unit) {
             val data = when {
                 type == BluetoothHidDevice.REPORT_TYPE_INPUT && (id.toInt() == 1 || id.toInt() == 2) -> scheduler.lastReport(id.toInt())
+                type == BluetoothHidDevice.REPORT_TYPE_INPUT && id.toInt() == HidDescriptor.ID_PAD -> pad.lastReport()
                 type == BluetoothHidDevice.REPORT_TYPE_OUTPUT && id.toInt() == 1 -> byteArrayOf(leds)
                 else -> null
             }

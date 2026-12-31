@@ -1,9 +1,12 @@
 package com.btkeytrackpad
 
 import android.content.Context
+import com.btkeytrackpad.core.HidDescriptor
 import com.btkeytrackpad.core.Host
 import com.btkeytrackpad.core.LayoutId
 import java.util.Locale
+
+enum class Mode { KEYBOARD, CONTROLLER }
 
 /** Settings and the remembered laptop. Typed text is never stored. */
 class Prefs(context: Context) {
@@ -34,6 +37,21 @@ class Prefs(context: Context) {
     var permissionDenied: Boolean
         get() = p.getBoolean("permission_denied", false)
         set(value) = p.edit().putBoolean("permission_denied", value).apply()
+
+    var mode: Mode
+        get() = if (p.getString("mode", null) == Mode.CONTROLLER.name) Mode.CONTROLLER else Mode.KEYBOARD
+        set(value) = p.edit().putString("mode", value.name).apply()
+
+    var padVibration: Boolean
+        get() = p.getBoolean("pad_vibration", true)
+        set(value) = p.edit().putBoolean("pad_vibration", value).apply()
+
+    /** Laptop address to version of the descriptor it paired with. One that is missing only knows keyboard and mouse. */
+    var padLaptops: Map<String, Int>
+        get() = p.getStringSet("pad_laptops", null).orEmpty().associate { it.substringBefore('=') to (it.substringAfter('=').toIntOrNull() ?: 0) }
+        set(value) = p.edit().putStringSet("pad_laptops", value.map { "${it.key}=${it.value}" }.toSet()).apply()
+
+    fun knowsPad(address: String) = (padLaptops[address] ?: 0) >= HidDescriptor.VERSION
 
     var hintSeen: Boolean
         get() = p.getBoolean("hint_seen", false)

@@ -42,9 +42,7 @@ class SetupPanelView(context: Context, private val send: (ConnEvent) -> Unit) : 
 
     fun show(s: ConnState, phoneName: String, visibleUntil: Long) {
         this.visibleUntil = visibleUntil
-        removeCallbacks(everySecond)
-        countdown = null
-        column.removeAllViews()
+        clear()
         val laptop = (s.target ?: s.remembered)?.name.orEmpty()
         when (s.phase) {
             Phase.SETUP -> setup(s)
@@ -79,6 +77,22 @@ class SetupPanelView(context: Context, private val send: (ConnEvent) -> Unit) : 
             }
             Phase.CONNECTED -> Unit
         }
+    }
+
+    /** This laptop paired before the app had a controller. */
+    fun showControllerStep(laptop: String, onDone: () -> Unit) {
+        clear()
+        title(R.string.pad_step_title)
+        text(R.string.pad_step_1, laptop)
+        text(R.string.pad_step_2)
+        button(R.string.pair_again, ConnEvent.PairAgainTapped)
+        link(context.getString(R.string.pad_step_done), onDone)
+    }
+
+    private fun clear() {
+        removeCallbacks(everySecond)
+        countdown = null
+        column.removeAllViews()
     }
 
     private fun setup(s: ConnState) {
@@ -131,7 +145,9 @@ class SetupPanelView(context: Context, private val send: (ConnEvent) -> Unit) : 
         column.addView(this, params())
     }
 
-    private fun link(label: String, event: ConnEvent) = TextView(context).apply {
+    private fun link(label: String, event: ConnEvent) = link(label) { send(event) }
+
+    private fun link(label: String, onTap: () -> Unit) = TextView(context).apply {
         text = label
         textSize = 16f
         gravity = Gravity.CENTER
@@ -140,7 +156,7 @@ class SetupPanelView(context: Context, private val send: (ConnEvent) -> Unit) : 
         setTextColor(context.getColor(R.color.accent))
         background = keyBackground(this, R.color.background)
         accessibilityDelegate = ButtonRole
-        setOnClickListener { send(event) }
+        setOnClickListener { onTap() }
         column.addView(this, params())
     }
 
