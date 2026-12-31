@@ -30,6 +30,11 @@ class Prefs(context: Context) {
         get() = p.getBoolean("exact_typing", false)
         set(value) = p.edit().putBoolean("exact_typing", value).apply()
 
+    /** The person has refused the permission at least once. */
+    var permissionDenied: Boolean
+        get() = p.getBoolean("permission_denied", false)
+        set(value) = p.edit().putBoolean("permission_denied", value).apply()
+
     var hintSeen: Boolean
         get() = p.getBoolean("hint_seen", false)
         set(value) = p.edit().putBoolean("hint_seen", value).apply()

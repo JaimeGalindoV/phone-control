@@ -54,6 +54,7 @@ class HidController(context: Context, private val adapter: BluetoothAdapter?, pr
     private var leds: Byte = 0
     private val scheduler = ReportScheduler()
     private var ticking = false
+    private var lastTick = 0L
 
     private fun emit(event: ConnEvent) {
         main.post { listener.onConnEvent(event) }
@@ -175,17 +176,19 @@ class HidController(context: Context, private val adapter: BluetoothAdapter?, pr
         }
     }
 
-    /** A tick now, unless one is already on its way. */
+    /** Schedules the next tick if there is work: never less than 8 ms after the last one, also after a pause. */
     private fun keepTicking() {
-        if (!ticking && active != null && scheduler.hasWork()) tick.run()
+        if (ticking || active == null || !scheduler.hasWork()) return
+        ticking = true
+        hid.postAtTime(tick, maxOf(SystemClock.uptimeMillis(), lastTick + TICK_MS))
     }
 
     private val tick = object : Runnable {
         override fun run() {
-            val now = SystemClock.uptimeMillis()
-            sendAll(scheduler.tick(now))
-            ticking = active != null && scheduler.hasWork()
-            if (ticking) hid.postAtTime(this, now + TICK_MS)
+            lastTick = SystemClock.uptimeMillis()
+            sendAll(scheduler.tick(lastTick))
+            ticking = false
+            keepTicking()
         }
     }
 

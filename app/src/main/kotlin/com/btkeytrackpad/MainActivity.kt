@@ -214,7 +214,11 @@ class MainActivity : Activity(), HidController.Listener, InputUi {
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<String>, grantResults: IntArray) {
         if (requestCode != REQUEST_PERMISSION) return
         val granted = hasPermission()
-        val blocked = !granted && grantResults.isNotEmpty() && !shouldShowRequestPermissionRationale(PERMISSIONS[0])
+        // Android says "no rationale" both when it will not ask again and when the dialog was only dismissed.
+        // It is blocked only if there was a real refusal before.
+        val mayAskAgain = shouldShowRequestPermissionRationale(Manifest.permission.BLUETOOTH_CONNECT)
+        val blocked = !granted && grantResults.isNotEmpty() && !mayAskAgain && prefs.permissionDenied
+        prefs.permissionDenied = !granted && (mayAskAgain || prefs.permissionDenied)
         dispatch(ConnEvent.PermissionResult(granted, blocked))
         if (granted) dispatch(ConnEvent.BondedList(bondedComputers()))
     }

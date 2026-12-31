@@ -89,6 +89,14 @@ class KeyCaptureTest {
         sends("<<") { ime.deleteSurroundingTextInCodePoints(2, 0) }
     }
 
+    @Test fun `deleting around a word in progress`() {
+        ime.commitText("a ", 1)
+        ime.setComposingText("hola", 1)
+        sends("<<<<<hola") { ime.deleteSurroundingText(1, 0) }
+        sends("<<<<<hola") { ime.deleteSurroundingText(5, 0) }
+        assertEquals("hola", view.buffer.toString())
+    }
+
     @Test fun `backspace key, also with nothing before the caret`() {
         sends("<") { press(KeyEvent.KEYCODE_DEL) }
         ime.commitText("ab", 1)

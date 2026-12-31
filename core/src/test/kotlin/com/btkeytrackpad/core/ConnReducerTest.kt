@@ -126,6 +126,8 @@ class ConnReducerTest {
         val w = start().on(ConnectTapped, ProxyReady, Registered(true), BtChanged(false)).phase(Phase.STARTING); assertTrue(w.s.pairingWanted); assertTrue(w.timers.isEmpty())
         w.on(DiscoverableResult(true)).phase(Phase.STARTING).did().on(BtChanged(true)).did(Register).on(ProxyReady, Registered(true)).phase(Phase.WAITING_LAPTOP)
         start(perm = false, known = a).on(BtChanged(false)).phase(Phase.NEED_PERMISSION)
+        val n = start(perm = false).on(ConnectTapped, DiscoverableResult(true), BtChanged(false)).phase(Phase.NEED_PERMISSION)
+        assertEquals(Discoverable.OFF, n.s.discoverable); n.on(PermissionResult(true, false)).did(RequestDiscoverable)
     }
 
     @Test fun `bond removed`() {

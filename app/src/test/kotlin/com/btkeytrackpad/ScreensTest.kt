@@ -77,6 +77,23 @@ class ScreensTest {
 
     @Test fun permission() = check("permission", activity(known(permission = false)), R.string.permission, R.string.permission_allow)
 
+    @Test fun `only a second refusal blocks the permission`() {
+        val a = activity(known(permission = false))
+        val app = shadowOf(a.application)
+        val asked = arrayOf("android.permission.BLUETOOTH_CONNECT", "android.permission.BLUETOOTH_ADVERTISE")
+        fun answer(mayAskAgain: Boolean) {
+            shadowOf(a.packageManager).setShouldShowRequestPermissionRationale(asked[0], mayAskAgain)
+            a.onRequestPermissionsResult(1, asked, intArrayOf(-1, -1))
+        }
+        app.denyPermissions(*asked)
+        answer(false)
+        check("dismissed", a, R.string.permission_allow)
+        answer(true)
+        check("refused", a, R.string.permission_allow)
+        answer(false)
+        check("blocked", a, R.string.permission_settings)
+    }
+
     @Test fun bluetoothOff() = check("bt-off", activity(known(bt = false)), R.string.bt_off, R.string.bt_turn_on)
 
     @Test fun waiting() {

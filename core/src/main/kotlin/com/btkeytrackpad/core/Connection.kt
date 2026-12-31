@@ -228,7 +228,7 @@ object ConnReducer {
         if (!s.btOn) return s.stay()
         val next = s.offline().copy(btOn = false)
         return when {
-            !s.permission -> proceed(s, next).after(cancelAll())
+            !s.permission -> proceed(s, next.copy(discoverable = Discoverable.OFF)).after(cancelAll())
             s.remembered != null -> next.copy(phase = Phase.BT_OFF).with(cancelAll())
             s.pairingWanted && s.discoverable == Discoverable.REQUESTED -> next.copy(phase = Phase.STARTING).with(cancelAll())
             else -> endPairing(next)

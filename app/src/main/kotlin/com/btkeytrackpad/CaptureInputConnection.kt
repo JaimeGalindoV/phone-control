@@ -51,8 +51,10 @@ class CaptureInputConnection(private val view: KeyCaptureView) : BaseInputConnec
 
     /** Deletes in the buffer, then on the laptop what the buffer does not hold. */
     private inline fun delete(missing: Int, change: () -> Boolean): Boolean {
+        // Backspace works at the caret, so with a word in progress before it, it would eat that word instead.
+        val wordInProgress = getComposingSpanStart(view.buffer).let { it >= 0 && it < Selection.getSelectionEnd(view.buffer) }
         val result = edit(change)
-        if (missing > 0) {
+        if (missing > 0 && !wordInProgress) {
             flush()
             view.session.backspace(missing)
         }
