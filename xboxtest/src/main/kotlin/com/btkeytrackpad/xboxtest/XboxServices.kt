@@ -46,6 +46,9 @@ class XboxServices {
     companion object {
         fun id(short: Int): UUID = UUID.fromString("0000%04x-0000-1000-8000-00805f9b34fb".format(short))
 
+        /** The four digits of [id]. */
+        fun short(id: UUID) = "%04X".format(id.mostSignificantBits shr 32)
+
         val HID = id(0x1812)
         val HID_INFORMATION = id(0x2A4A)
         val REPORT_MAP = id(0x2A4B)

@@ -20,6 +20,7 @@ import android.os.SystemClock
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
+import android.widget.Switch
 import android.widget.TextView
 import com.btkeytrackpad.ControllerView
 import com.btkeytrackpad.R
@@ -47,25 +48,27 @@ import java.time.Duration
 class FakeRadio : GattRadio {
     override var canAdvertise = true
     var accept = true; var answer = true; var nameFits = true; var serviceStatus = BluetoothGatt.GATT_SUCCESS
+    /** Thrown by answers, or by starting to advertise. */
+    var broken: RuntimeException? = null; var advertiseBroken: RuntimeException? = null
     var cb: BluetoothGattServerCallback? = null; var adv: AdvertiseCallback? = null
     val calls = ArrayList<String>(); val services = ArrayList<BluetoothGattService>(); val answers = ArrayList<Triple<Int, Int, ByteArray?>>(); val reports = ArrayList<Pair<Long, ByteArray>>()
     override fun open(callback: BluetoothGattServerCallback): Boolean { calls += "open"; services.clear(); cb = callback; return true }
     override fun addService(service: BluetoothGattService): Boolean { services += service; calls += "add"; cb!!.onServiceAdded(serviceStatus, service); return true }
-    override fun respond(device: BluetoothDevice, requestId: Int, status: Int, offset: Int, value: ByteArray?) { answers += Triple(requestId, status, value) }
+    override fun respond(device: BluetoothDevice, requestId: Int, status: Int, offset: Int, value: ByteArray?): Boolean { answers += Triple(requestId, status, value); calls += "answer"; broken?.let { throw it }; return true }
     override fun notify(device: BluetoothDevice, characteristic: BluetoothGattCharacteristic, value: ByteArray): Boolean {
         reports += SystemClock.uptimeMillis() to value; if (accept && answer) cb!!.onNotificationSent(device, BluetoothGatt.GATT_SUCCESS); return accept
     }
-    override fun connect(device: BluetoothDevice) { calls += "connect ${device.address}" }
+    override fun connect(device: BluetoothDevice, autoConnect: Boolean) { calls += "connect ${device.address} $autoConnect" }
     override fun cancel(device: BluetoothDevice) { calls += "cancel ${device.address}" }
     override fun close() { calls += "close" }
     override fun advertise(withName: Boolean, callback: AdvertiseCallback) {
-        calls += "advertise $withName"; adv = callback
+        calls += "advertise $withName"; advertiseBroken?.let { throw it }; adv = callback
         if (withName && !nameFits) callback.onStartFailure(AdvertiseCallback.ADVERTISE_FAILED_DATA_TOO_LARGE) else callback.onStartSuccess(null)
     }
     override fun stopAdvertising(callback: AdvertiseCallback) { calls += "stop advertising"; adv = null }
 }
 
-/** X-3, X-5, X-6, X-9, X-10 and X-11. */
+/** X-3, X-5, X-6, X-9 to X-11 and X-13 to X-16. */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(sdk = [28, 35], qualifiers = "es-w400dp-h800dp-xhdpi")
@@ -145,7 +148,76 @@ class XboxServerTest {
         assertEquals(BluetoothGatt.GATT_INVALID_OFFSET, read(ch(0x2A4B), 284).first); assertEquals(Mark.OK, line(Check.MAP).mark)
     }
 
-    @Test fun `half a map is not its end`() { read(ch(0x2A4B)); read(ch(0x2A4B), 242); assertEquals(Mark.PENDING, line(Check.MAP).mark); read(ch(0x2A4B), 264); assertEquals(Mark.OK, line(Check.MAP).mark) }
+    @Test fun `the map line says what was offered`() {
+        state(pc, true); read(ch(0x2A4B)); assertEquals(MapRead(283, 0, null), line(Check.MAP).map); radio.cb!!.onMtuChanged(pc, 185); read(ch(0x2A4B), 184); assertEquals(MapRead(99, 184, 185), line(Check.MAP).map)
+        assertTrue(views().any { (it as? TextView)?.text?.contains("99 bytes desde el 184, MTU 185") == true })
+    }
+
+    private fun walk() { state(pc, true); radio.services.flatMap { it.characteristics }.filter { it.properties and 2 != 0 }.forEach { read(it) }; bond(BluetoothDevice.BOND_BONDING); bond(BluetoothDevice.BOND_BONDED); subscribe(1, 0); server.pad(PadState(buttons = 1)); run(80) }
+    private fun connects() = radio.calls.filter { it.startsWith("connect") }
+
+    @Test fun `without Keep link nothing connects`() { walk(); state(pc, false); walk(); assertTrue(radio.reports.size > 2); assertEquals(emptyList<String>(), connects()) }
+
+    @Test fun `Keep link connects once per connection, after bonding`() {
+        views().first { it is Switch }.performClick(); settle(); state(watch, true); read(ch(0x2A19), d = watch); state(pc, true); read(ch(0x2A4B)); assertEquals(emptyList<String>(), connects())
+        walk(); assertEquals(listOf("connect ${pc.address} true"), connects()); state(pc, false); walk(); assertEquals(2, connects().size)
+        c.recreate(); settle(); assertTrue("saved", (views().first { it is Switch } as Switch).isChecked)
+    }
+
+    @Test fun `the answer goes out before anything else`() {
+        views().first { it is Switch }.performClick(); settle(); shadowOf(pc).setBondState(BluetoothDevice.BOND_BONDED); state(pc, true); radio.calls.clear(); read(ch(0x2A4B))
+        assertEquals(listOf("answer", "stop advertising", "connect ${pc.address} true"), radio.calls)
+    }
+
+    @Test fun `what throws is said and still answered once`() {
+        val log = XboxLog {}; val other = FakeRadio(); val subs = object : XboxServer.Subscriptions { override fun contains(address: String): Boolean = throw IllegalStateException(); override fun add(address: String) {}; override fun remove(address: String) {} }
+        val s = XboxServer(other, subs, log, { throw IllegalArgumentException() }, {}); val t = field<HandlerThread>(s, "thread"); s.start(); settle(t)
+        fun ask(c: BluetoothGattCharacteristic) { other.cb!!.onCharacteristicReadRequest(pc, 1, 0, c); settle(t) }
+        ask(other.services[2].characteristics[0]); assertEquals(listOf(Triple(1, BluetoothGatt.GATT_FAILURE, null)), other.answers)
+        other.answers.clear(); other.cb!!.onDescriptorReadRequest(pc, 2, 0, other.services[0].characteristics[4].getDescriptor(XboxServices.SUBSCRIPTION)); settle(t); assertEquals(listOf(Triple(2, BluetoothGatt.GATT_FAILURE, null)), other.answers)
+        for (e in listOf(SecurityException(), IllegalStateException())) { other.broken = e; other.answers.clear(); ask(other.services[0].characteristics[0]); assertEquals(1, other.answers.size); assertTrue(log.events().last().endsWith("sending threw ${e.javaClass.simpleName}")) }
+        assertTrue(log.events().toString(), log.events().any { it.endsWith("IllegalArgumentException") }); s.close(); settle(t); shadowOf(t.looper).idleFor(Duration.ofMillis(200)); t.join(2_000)
+    }
+
+    @Test fun `Bluetooth going off while starting is said`() {
+        for (e in listOf(IllegalStateException(), SecurityException())) {
+            radio.advertiseBroken = e; c.pause().stop(); settle(); c.restart().resume(); settle(); assertEquals(Mark.FAILED, line(Check.ADVERTISING).mark)
+            assertTrue(field<XboxLog>(c.get(), "log").events().any { it.endsWith(e.javaClass.simpleName) })
+        }
+        radio.advertiseBroken = null; c.pause().stop(); settle(); c.restart().resume(); settle(); assertEquals(Mark.OK, line(Check.ADVERTISING).mark)
+    }
+
+    @Test fun `a laptop whose link outlives the cancel is taken again`() {
+        paired(); radio.answer = false; server.pad(PadState(buttons = 1)); run(2_600); assertEquals("cancel ${pc.address}", radio.calls.first { it.startsWith("cancel") }); radio.answer = true; assertEquals(Mark.PENDING, line(Check.LAPTOP).mark)
+        run(2_000); assertEquals(Mark.OK, line(Check.LAPTOP).mark); assertArrayEquals(neutral, radio.reports.last().second); assertTrue(field<XboxLog>(c.get(), "log").events().any { "still connected 2 s after cancel" in it })
+    }
+
+    @Test fun `a laptop whose link ended is not taken again`() { paired(); radio.answer = false; server.pad(PadState(buttons = 1)); run(2_600); state(pc, false); run(2_400); assertEquals(Mark.PENDING, line(Check.LAPTOP).mark); assertNotNull(radio.adv) }
+
+    @Test fun `the trace has each request with its answer in order`() {
+        state(watch, true); state(pc, true); radio.cb!!.onMtuChanged(pc, 517); read(ch(0x2A4B)); read(ch(0x2A4B), 300); read(ch(0x2A19)); read(ch(0x2A19)); subscribe(1, 0); radio.cb!!.onCharacteristicWriteRequest(pc, 9, ch(0x2A4C), false, false, 0, byteArrayOf(0)); read(ch(0x2A4A), d = watch); bond(BluetoothDevice.BOND_BONDED); state(pc, false)
+        val seen = field<XboxLog>(c.get(), "log").events().map { it.substringAfter(" s ") }.filter { it.startsWith("A ") || it.startsWith("B ") }
+        assertEquals(listOf(
+            "A connected, status 0", "B connected, status 0", "B MTU 517", "B read 2A4B offset 0: status 0, 283 bytes, sent true", "B read 2A4B offset 300: status 7, 0 bytes, sent true", "B read 2A19 offset 0: status 0, 1 bytes, sent true x2",
+            "B write 2A4D in 2902 on offset 0: status 0, 0 bytes, sent true", "B write 2A4C offset 0: status 0, 0 bytes, no answer wanted", "A read 2A4A offset 0: status 257, 0 bytes, sent true", "B bonded", "B disconnected, status 0",
+        ), seen)
+    }
+
+    @Test fun `the first 200 events of each opening and the newest 100 are kept`() {
+        val log = XboxLog {}; repeat(2) { log.opened(); for (i in 1..500) log.event("e$i") }; val e = log.events().map { it.substringAfter(" s ") }
+        val once: List<String> = (1..199).map { "e$it" } + "... 201 left out" + (401..500).map { "e$it" }
+        assertEquals(listOf("server open 1") + once + "server open 2" + once, e)
+    }
+
+    @Test fun `Show controller and the line on it follow ready`() {
+        val a = c.get()
+        fun shown(id: Int) = views().any { (it as? TextView)?.text?.toString() == a.getString(id) }
+        fun show() = views().first { (it as? TextView)?.text?.toString() == a.getString(R.string.xbox_show) }
+        assertFalse(show().isEnabled); assertTrue(shown(R.string.xbox_show_wait)); paired(); assertTrue(show().isEnabled); assertFalse(shown(R.string.xbox_show_wait))
+        tap(R.string.xbox_show); assertFalse(shown(R.string.xbox_not_receiving)); state(pc, false); assertTrue(shown(R.string.xbox_not_receiving))
+        RuntimeEnvironment.setQualifiers("es-w800dp-h360dp-land-xhdpi"); c.configurationChange(app.resources.configuration); settle(); shoot("xbox-sin-laptop"); state(pc, true); run(16); assertFalse(shown(R.string.xbox_not_receiving))
+        state(pc, false); tap(R.string.pad_to_keyboard); assertFalse(shown(R.string.xbox_not_receiving)); assertFalse(show().isEnabled)
+    }
 
     @Test fun `writes`() {
         assertEquals("prepared", BluetoothGatt.GATT_REQUEST_NOT_SUPPORTED, subscribe(1, 0, prepared = true)); assertEquals(BluetoothGatt.GATT_REQUEST_NOT_SUPPORTED, subscribe(2, 0))
@@ -164,7 +236,7 @@ class XboxServerTest {
 
     @Test fun `the subscription is remembered for a bonded laptop until its bond ends`() {
         paired(); state(pc, false); radio.calls.clear(); state(pc, true); run(16)
-        assertEquals(listOf("stop advertising", "connect ${pc.address}"), radio.calls); assertArrayEquals(neutral, radio.reports.last().second)
+        assertEquals(listOf("stop advertising"), radio.calls); assertArrayEquals(neutral, radio.reports.last().second)
         c.pause().stop(); settle(); run(120); c.restart().resume(); settle(); radio.reports.clear(); state(pc, true); run(16); assertEquals("after closing the server", 1, radio.reports.size)
         bond(BluetoothDevice.BOND_NONE); state(pc, false); radio.reports.clear(); radio.calls.clear(); state(pc, true); run(16); assertTrue(radio.calls.isEmpty() && radio.reports.isEmpty())
     }
@@ -176,7 +248,7 @@ class XboxServerTest {
         assertEquals(BluetoothGatt.GATT_FAILURE, read(ch(0x2A4B), d = watch).first); assertEquals(BluetoothGatt.GATT_FAILURE, subscribe(1, 0, d = other))
         state(watch, false); server.pad(PadState(buttons = 1)); run(16); assertEquals(1, radio.reports.size)
         radio.accept = false; run(2_200); radio.accept = true; c.pause().stop(); run(200)
-        assertEquals(setOf("connect ${pc.address}", "cancel ${pc.address}"), radio.calls.filter { ':' in it }.toSet()); assertEquals(1, radio.calls.count { it.startsWith("connect") })
+        assertEquals(setOf("cancel ${pc.address}"), radio.calls.filter { ':' in it }.toSet())
     }
 
     @Test fun `two seconds without sending cancel the link and offer it again`() {

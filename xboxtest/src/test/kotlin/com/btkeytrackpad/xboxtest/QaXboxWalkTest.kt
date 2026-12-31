@@ -29,7 +29,7 @@ class QaXboxWalkTest {
         override val canAdvertise = true
         override fun open(callback: BluetoothGattServerCallback): Boolean { rule(!open, "opened twice"); open = true; services.clear(); cb = callback; return true }
         override fun addService(service: BluetoothGattService): Boolean { services += service; cb!!.onServiceAdded(0, service); return true }
-        override fun respond(device: BluetoothDevice, requestId: Int, status: Int, offset: Int, value: ByteArray?) { asked.merge(requestId, 1, Int::plus) }
+        override fun respond(device: BluetoothDevice, requestId: Int, status: Int, offset: Int, value: ByteArray?): Boolean { asked.merge(requestId, 1, Int::plus); return true }
         override fun notify(device: BluetoothDevice, characteristic: BluetoothGattCharacteristic, value: ByteArray): Boolean {
             val now = SystemClock.uptimeMillis(); notifies++
             rule(device.address == laptop, "report to ${device.address}, laptop $laptop"); rule(device.address in bonded && device.address in subscribed, "report before being ready")
@@ -37,7 +37,7 @@ class QaXboxWalkTest {
             if (!accept) { lastAnswered = true; return false }
             lastAt = now; lastAnswered = false; waiting += device to value; return true
         }
-        override fun connect(device: BluetoothDevice) { rule(device.address == laptop, "connect ${device.address}, laptop $laptop"); connects += device.address }
+        override fun connect(device: BluetoothDevice, autoConnect: Boolean) { rule(autoConnect, "direct connect"); rule(device.address == laptop, "connect ${device.address}, laptop $laptop"); connects += device.address }
         override fun cancel(device: BluetoothDevice) { rule(device.address == laptop, "cancel ${device.address}, laptop $laptop"); laptop = null; reset() }
         fun reset() { waiting.clear(); lastAnswered = true; arrived = NEUTRAL }
         override fun close() { rule(!advertising, "closed while advertising"); open = false; laptop = null; reset() }

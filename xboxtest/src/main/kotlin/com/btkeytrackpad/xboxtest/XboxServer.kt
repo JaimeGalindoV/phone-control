@@ -20,7 +20,6 @@ import com.btkeytrackpad.core.PadState
 import com.btkeytrackpad.core.SendOutcome
 import com.btkeytrackpad.core.XboxHid
 import com.btkeytrackpad.core.XboxReport
-import java.util.UUID
 
 /**
  * Makes the phone look like an Xbox Series controller over Bluetooth LE (DESIGN_XBOX_TEST.md 4).
@@ -46,6 +45,7 @@ class XboxServer(
     private var laptop: BluetoothDevice? = null
     private var ready = false
     private var stopping = false
+    private var keepLink = false
     private var ticking = false
     private var lastTick = 0L
     private var lastOutput = ByteArray(XboxHid.OUTPUT_SIZE)
@@ -53,6 +53,16 @@ class XboxServer(
     /** Who has read the PnP ID, maybe before being known as the laptop, and the packet size of each. */
     private val pnpReaders = HashSet<String>()
     private val mtus = HashMap<String, Int>()
+
+    /** Who has a link now, and for whom Android was already asked to keep it. */
+    private val connected = HashSet<String>()
+    private val kept = HashSet<String>()
+
+    /** The laptop whose link was cancelled a moment ago. */
+    private var cancelled: BluetoothDevice? = null
+
+    /** The letters that stand for the devices in the trace. */
+    private val letters = HashMap<String, String>()
 
     /** Subscriptions to the battery level are only remembered: it is read, never sent. */
     private val batterySubscriptions = HashSet<String>()
@@ -64,11 +74,20 @@ class XboxServer(
         handler.post { guard(block) }
     }
 
-    private fun guard(block: () -> Unit) = try {
-        block()
-    } catch (e: SecurityException) {
-        log.event("permission refused")
+    /** False = Android threw it out: a revoked permission, or Bluetooth going off. */
+    private fun guard(block: () -> Unit): Boolean {
+        try {
+            block()
+            return true
+        } catch (e: SecurityException) {
+            log.event(e.javaClass.simpleName)
+        } catch (e: IllegalStateException) {
+            log.event(e.javaClass.simpleName)
+        }
+        return false
     }
+
+    private fun name(device: BluetoothDevice) = letters.getOrPut(device.address) { if (letters.size < 26) "${'A' + letters.size}" else "A${letters.size}" }
 
     // --- opening and closing ---
 
@@ -84,7 +103,9 @@ class XboxServer(
         callback = c
         services = XboxServices()
         servicesAdded = 0
-        if (!radio.open(c)) {
+        var opened = false
+        guard { opened = radio.open(c) }
+        if (!opened) {
             callback = null
             return log.failed(Check.LE, null)
         }
@@ -95,10 +116,13 @@ class XboxServer(
     private fun addNextService() {
         val next = services.all.getOrNull(servicesAdded)
         if (next == null) {
-            log.instances(services.all.flatMap { s -> s.characteristics.map { "%04X".format(it.uuid.mostSignificantBits shr 32) + "=" + it.instanceId } })
+            log.instances(services.all.flatMap { s -> s.characteristics.map { XboxServices.short(it.uuid) + "=" + it.instanceId } })
             advertise(withName = true)
-        } else if (!radio.addService(next)) {
-            log.failed(SERVICE_CHECKS[servicesAdded], null)
+        } else {
+            val check = SERVICE_CHECKS[servicesAdded]
+            var added = false
+            guard { added = radio.addService(next) }
+            if (!added) log.failed(check, null)
         }
     }
 
@@ -119,6 +143,7 @@ class XboxServer(
 
     private fun finish() {
         handler.removeCallbacks(deadline)
+        forgetCancelled()
         stopping = false
         if (callback == null) return
         callback = null // before the calls below, whose answers no longer matter
@@ -129,12 +154,11 @@ class XboxServer(
         pnpReaders.clear()
         mtus.clear()
         batterySubscriptions.clear()
-        try {
-            left?.let(radio::cancel)
-            stopAdvertising()
-        } finally {
-            radio.close()
-        }
+        connected.clear()
+        kept.clear()
+        left?.let { guard { radio.cancel(it) } }
+        stopAdvertising()
+        guard(radio::close)
         log.closed()
     }
 
@@ -152,13 +176,16 @@ class XboxServer(
     private fun advertise(withName: Boolean) {
         val a = Advertising(withName)
         advertising = a
-        radio.advertise(withName, a)
+        if (!guard { radio.advertise(withName, a) }) {
+            advertising = null
+            log.failed(Check.ADVERTISING, null)
+        }
     }
 
     private fun stopAdvertising() {
         val a = advertising ?: return
         advertising = null
-        radio.stopAdvertising(a)
+        guard { radio.stopAdvertising(a) }
     }
 
     private inner class Advertising(private val withName: Boolean) : AdvertiseCallback() {
@@ -178,8 +205,8 @@ class XboxServer(
     /** The first device that uses the controller. The phone may have other LE links, such as a watch. */
     private fun adopt(device: BluetoothDevice) {
         laptop = device
+        forgetCancelled()
         stopAdvertising()
-        radio.connect(device) // or Android would drop the link when the laptop's side lets go of it
         log.ok(Check.LAPTOP)
         if (device.address in pnpReaders) log.ok(Check.PNP)
         updateReady()
@@ -197,7 +224,10 @@ class XboxServer(
         val d = laptop
         val bonded = d != null && d.bondState == BluetoothDevice.BOND_BONDED
         val subscribed = d != null && d.address in subscriptions
-        if (bonded) log.ok(Check.PAIRED)
+        if (bonded) {
+            log.ok(Check.PAIRED)
+            keep(d!!)
+        }
         if (subscribed) log.ok(Check.SUBSCRIBED)
         val value = bonded && subscribed
         if (value == ready) return
@@ -207,7 +237,36 @@ class XboxServer(
         onReady(value)
     }
 
+    /** A second try without another build, in case Android drops the link by itself. */
+    private fun keep(device: BluetoothDevice) {
+        if (!keepLink || stopping || !kept.add(device.address)) return
+        log.event("${name(device)} keep link")
+        guard { radio.connect(device, autoConnect = true) }
+    }
+
+    fun keepLink(on: Boolean) = run {
+        if (on == keepLink) return@run
+        keepLink = on
+        log.event("keep link " + if (on) "on" else "off")
+        updateReady()
+    }
+
+    /** cancelConnection may leave the link up. Then no connection event would come, and the laptop would be stuck. */
+    private val takeBack = Runnable {
+        val d = cancelled ?: return@Runnable
+        cancelled = null
+        log.event("${name(d)} still connected ${TAKE_BACK_MS / 1000} s after cancel")
+        guard { adopt(d) }
+    }
+
+    private fun forgetCancelled() {
+        cancelled = null
+        handler.removeCallbacks(takeBack)
+    }
+
     fun onBondChanged(device: BluetoothDevice, state: Int) = run {
+        val word = when (state) { BluetoothDevice.BOND_BONDED -> "bonded"; BluetoothDevice.BOND_BONDING -> "bonding"; else -> "not bonded" }
+        log.event("${name(device)} $word")
         if (state == BluetoothDevice.BOND_NONE) subscriptions.remove(device.address)
         if (device.address == laptop?.address) updateReady()
     }
@@ -233,14 +292,21 @@ class XboxServer(
             radio.notify(device, services.input, report)
         } catch (e: SecurityException) {
             false
+        } catch (e: IllegalStateException) {
+            false
         }
     }
 
     private fun after(outcome: SendOutcome) {
         if (outcome == SendOutcome.STALLED) {
             log.event("stalled")
-            laptop?.let(radio::cancel)
+            val d = laptop
+            d?.let { guard { radio.cancel(it) } }
             lose()
+            if (d != null && callback != null && d.address in connected) {
+                cancelled = d
+                handler.postDelayed(takeBack, TAKE_BACK_MS)
+            }
         } else {
             keepTicking()
         }
@@ -278,9 +344,15 @@ class XboxServer(
 
         override fun onConnectionStateChange(device: BluetoothDevice, status: Int, newState: Int) = run {
             if (newState == BluetoothProfile.STATE_CONNECTED) {
+                log.event("${name(device)} connected, status $status")
+                connected += device.address
                 val known = device.bondState == BluetoothDevice.BOND_BONDED && device.address in subscriptions
                 if (laptop == null && known && !stopping) adopt(device)
             } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
+                log.event("${name(device)} disconnected, status $status")
+                connected -= device.address
+                kept -= device.address
+                if (device.address == cancelled?.address) forgetCancelled()
                 pnpReaders -= device.address
                 mtus -= device.address
                 batterySubscriptions -= device.address
@@ -288,74 +360,81 @@ class XboxServer(
             }
         }
 
-        override fun onMtuChanged(device: BluetoothDevice, mtu: Int) = run { mtus[device.address] = mtu }
+        override fun onMtuChanged(device: BluetoothDevice, mtu: Int) = run {
+            log.event("${name(device)} MTU $mtu")
+            mtus[device.address] = mtu
+        }
 
         override fun onNotificationSent(device: BluetoothDevice, status: Int) = run {
             if (device.address == laptop?.address) after(gate.onSent(status == BluetoothGatt.GATT_SUCCESS, now()))
         }
 
-        override fun onCharacteristicReadRequest(device: BluetoothDevice, requestId: Int, offset: Int, characteristic: BluetoothGattCharacteristic) = run {
-            if (!admit(device, characteristic)) return@run radio.respond(device, requestId, BluetoothGatt.GATT_FAILURE, offset, null)
-            val value = when {
-                characteristic.uuid == XboxServices.BATTERY_LEVEL -> byteArrayOf(batteryLevel().coerceIn(0, 100).toByte())
-                characteristic.isInput -> gate.lastReport()
-                characteristic.uuid == XboxServices.REPORT -> lastOutput
-                else -> XboxServices.FIXED[characteristic.uuid]
-            }
-            val sent = reply(device, requestId, offset, value)
-            if (!sent) return@run
-            if (characteristic.uuid == XboxServices.PNP_ID) {
-                pnpReaders += device.address
-                if (device.address == laptop?.address) log.ok(Check.PNP)
-            }
-            if (characteristic.uuid == XboxServices.REPORT_MAP && offset + (mtus[device.address] ?: DEFAULT_MTU) - 1 >= XboxHid.REPORT_MAP.size) log.ok(Check.MAP)
-        }
-
-        override fun onDescriptorReadRequest(device: BluetoothDevice, requestId: Int, offset: Int, descriptor: BluetoothGattDescriptor) = run {
-            val owner = descriptor.characteristic
-            if (!admit(device, owner)) return@run radio.respond(device, requestId, BluetoothGatt.GATT_FAILURE, offset, null)
-            val value = when {
-                descriptor.uuid == XboxServices.REPORT_REFERENCE -> if (owner.isInput) XboxServices.INPUT_REFERENCE else XboxServices.OUTPUT_REFERENCE
-                descriptor.uuid == XboxServices.SUBSCRIPTION -> {
-                    val on = if (owner.isInput) device.address in subscriptions else device.address in batterySubscriptions
-                    if (on) XboxServices.ON else XboxServices.OFF
+        override fun onCharacteristicReadRequest(device: BluetoothDevice, requestId: Int, offset: Int, characteristic: BluetoothGattCharacteristic) =
+            request(device, requestId, true, offset, "read ${label(characteristic)}", characteristic) {
+                val value = when {
+                    characteristic.uuid == XboxServices.BATTERY_LEVEL -> byteArrayOf(batteryLevel().coerceIn(0, 100).toByte())
+                    characteristic.isInput -> gate.lastReport()
+                    characteristic.uuid == XboxServices.REPORT -> lastOutput
+                    else -> XboxServices.FIXED[characteristic.uuid]
                 }
-                else -> null
+                part(value, offset) {
+                    if (characteristic.uuid == XboxServices.PNP_ID) {
+                        pnpReaders += device.address
+                        if (device.address == laptop?.address) log.ok(Check.PNP)
+                    }
+                    if (characteristic.uuid == XboxServices.REPORT_MAP) log.map(MapRead(XboxHid.REPORT_MAP.size - offset, offset, mtus[device.address]))
+                }
             }
-            reply(device, requestId, offset, value)
+
+        override fun onDescriptorReadRequest(device: BluetoothDevice, requestId: Int, offset: Int, descriptor: BluetoothGattDescriptor) {
+            val owner = descriptor.characteristic
+            request(device, requestId, true, offset, "read ${label(descriptor)}", owner) {
+                val value = when (descriptor.uuid) {
+                    XboxServices.REPORT_REFERENCE -> if (owner.isInput) XboxServices.INPUT_REFERENCE else XboxServices.OUTPUT_REFERENCE
+                    XboxServices.SUBSCRIPTION -> {
+                        val on = if (owner.isInput) device.address in subscriptions else device.address in batterySubscriptions
+                        if (on) XboxServices.ON else XboxServices.OFF
+                    }
+                    else -> null
+                }
+                part(value, offset) {}
+            }
         }
 
         override fun onCharacteristicWriteRequest(
             device: BluetoothDevice, requestId: Int, characteristic: BluetoothGattCharacteristic, preparedWrite: Boolean, responseNeeded: Boolean, offset: Int, value: ByteArray?,
-        ) = run {
-            val status = when {
-                !admit(device, characteristic) -> BluetoothGatt.GATT_FAILURE
-                preparedWrite -> BluetoothGatt.GATT_REQUEST_NOT_SUPPORTED
-                offset != 0 -> BluetoothGatt.GATT_INVALID_OFFSET
-                else -> BluetoothGatt.GATT_SUCCESS
-            }
-            if (responseNeeded) radio.respond(device, requestId, status, offset, null)
-            if (status == BluetoothGatt.GATT_SUCCESS && characteristic.uuid == XboxServices.REPORT) {
-                lastOutput = (value ?: ByteArray(0)).copyOf(XboxHid.OUTPUT_SIZE)
-                log.ok(Check.RUMBLE)
+        ) = request(device, requestId, responseNeeded, offset, "write ${label(characteristic)}", characteristic) {
+            when {
+                preparedWrite -> Answer(BluetoothGatt.GATT_REQUEST_NOT_SUPPORTED)
+                offset != 0 -> Answer(BluetoothGatt.GATT_INVALID_OFFSET)
+                else -> Answer(BluetoothGatt.GATT_SUCCESS) {
+                    if (characteristic.uuid == XboxServices.REPORT) {
+                        lastOutput = (value ?: ByteArray(0)).copyOf(XboxHid.OUTPUT_SIZE)
+                        log.ok(Check.RUMBLE)
+                    }
+                }
             }
         }
 
         override fun onDescriptorWriteRequest(
             device: BluetoothDevice, requestId: Int, descriptor: BluetoothGattDescriptor, preparedWrite: Boolean, responseNeeded: Boolean, offset: Int, value: ByteArray?,
-        ) = run {
+        ) {
             val on = value.contentEquals(XboxServices.ON)
-            val status = when {
-                !admit(device, descriptor.characteristic) -> BluetoothGatt.GATT_FAILURE
-                preparedWrite || !on && !value.contentEquals(XboxServices.OFF) -> BluetoothGatt.GATT_REQUEST_NOT_SUPPORTED
-                offset != 0 -> BluetoothGatt.GATT_INVALID_OFFSET
-                else -> BluetoothGatt.GATT_SUCCESS
+            val off = value.contentEquals(XboxServices.OFF)
+            val what = "write ${label(descriptor)}" + if (on) " on" else if (off) " off" else ""
+            request(device, requestId, responseNeeded, offset, what, descriptor.characteristic) {
+                when {
+                    preparedWrite || !on && !off -> Answer(BluetoothGatt.GATT_REQUEST_NOT_SUPPORTED)
+                    offset != 0 -> Answer(BluetoothGatt.GATT_INVALID_OFFSET)
+                    else -> Answer(BluetoothGatt.GATT_SUCCESS) { subscribe(device, descriptor.characteristic, on) }
+                }
             }
-            if (responseNeeded) radio.respond(device, requestId, status, offset, null)
-            if (status != BluetoothGatt.GATT_SUCCESS) return@run
-            if (!descriptor.characteristic.isInput) {
+        }
+
+        private fun subscribe(device: BluetoothDevice, characteristic: BluetoothGattCharacteristic, on: Boolean) {
+            if (!characteristic.isInput) {
                 if (on) batterySubscriptions += device.address else batterySubscriptions -= device.address
-                return@run
+                return
             }
             if (on) subscriptions.add(device.address) else subscriptions.remove(device.address)
             if (!on) log.pending(Check.SUBSCRIBED)
@@ -363,29 +442,55 @@ class XboxServer(
         }
 
         override fun onExecuteWrite(device: BluetoothDevice, requestId: Int, execute: Boolean) =
-            run { radio.respond(device, requestId, BluetoothGatt.GATT_REQUEST_NOT_SUPPORTED, 0, null) }
+            request(device, requestId, true, 0, "execute write", null) { Answer(BluetoothGatt.GATT_REQUEST_NOT_SUPPORTED) }
 
-        /** Whether this device may use the service. Using the controller's makes it the laptop. */
-        private fun admit(device: BluetoothDevice, characteristic: BluetoothGattCharacteristic): Boolean {
-            if (characteristic.service.uuid != XboxServices.HID) return true
-            if (laptop == null && !stopping) adopt(device)
-            return device.address == laptop?.address
-        }
-
-        private fun reply(device: BluetoothDevice, requestId: Int, offset: Int, value: ByteArray?): Boolean {
-            val status = when {
-                value == null -> BluetoothGatt.GATT_READ_NOT_PERMITTED
-                offset > value.size -> BluetoothGatt.GATT_INVALID_OFFSET
-                else -> BluetoothGatt.GATT_SUCCESS
+        /**
+         * Gives a request its one answer, also when [handle] throws, and only then does what follows from it.
+         * Using the controller's service makes a device the laptop; only the laptop may use it.
+         */
+        private fun request(
+            device: BluetoothDevice, requestId: Int, needed: Boolean, offset: Int, what: String, characteristic: BluetoothGattCharacteristic?, handle: () -> Answer,
+        ) = run {
+            val hid = characteristic?.service?.uuid == XboxServices.HID
+            val first = hid && laptop == null && !stopping
+            if (first) laptop = device
+            val answer = when {
+                hid && device.address != laptop?.address -> Answer(BluetoothGatt.GATT_FAILURE)
+                else -> try {
+                    handle()
+                } catch (e: RuntimeException) {
+                    log.event(e.javaClass.simpleName)
+                    Answer(BluetoothGatt.GATT_FAILURE)
+                }
             }
-            val ok = status == BluetoothGatt.GATT_SUCCESS
-            radio.respond(device, requestId, status, offset, if (ok) value!!.copyOfRange(offset, value.size) else null)
-            return ok
+            val sent = if (!needed) "no answer wanted" else try {
+                "sent ${radio.respond(device, requestId, answer.status, offset, answer.value)}"
+            } catch (e: RuntimeException) {
+                "sending threw ${e.javaClass.simpleName}"
+            }
+            log.event("${name(device)} $what offset $offset: status ${answer.status}, ${answer.value?.size ?: 0} bytes, $sent")
+            if (first) adopt(device)
+            answer.then()
         }
+
+        /** The rest of [value] from [offset]. */
+        private fun part(value: ByteArray?, offset: Int, then: () -> Unit) = when {
+            value == null -> Answer(BluetoothGatt.GATT_READ_NOT_PERMITTED)
+            offset > value.size -> Answer(BluetoothGatt.GATT_INVALID_OFFSET)
+            else -> Answer(BluetoothGatt.GATT_SUCCESS, value.copyOfRange(offset, value.size), then)
+        }
+
+        private fun label(c: BluetoothGattCharacteristic) =
+            XboxServices.short(c.uuid) + if (c.uuid != XboxServices.REPORT) "" else if (c.isInput) " in" else " out"
+
+        private fun label(d: BluetoothGattDescriptor) = label(d.characteristic) + " " + XboxServices.short(d.uuid)
 
         private val BluetoothGattCharacteristic.isInput
             get() = uuid == XboxServices.REPORT && properties and BluetoothGattCharacteristic.PROPERTY_NOTIFY != 0
     }
+
+    /** [then] runs after the answer has gone out. */
+    private class Answer(val status: Int, val value: ByteArray? = null, val then: () -> Unit = {})
 
     /** Laptops that want the input reports. They do not ask again when they reconnect. */
     interface Subscriptions {
@@ -397,7 +502,7 @@ class XboxServer(
     private companion object {
         const val TICK_MS = 8L
         const val CLOSE_MS = 100L
-        const val DEFAULT_MTU = 23
+        const val TAKE_BACK_MS = 2_000L
         val SERVICE_CHECKS = listOf(Check.HID, Check.INFO, Check.BATTERY)
     }
 }

@@ -24,6 +24,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.provider.Settings
+import android.view.Gravity
 import android.view.HapticFeedbackConstants
 import android.view.View
 import android.view.WindowInsets
@@ -33,6 +34,7 @@ import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
+import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
 import com.btkeytrackpad.BuildConfig
@@ -60,6 +62,9 @@ class XboxActivity : Activity(), PadUi {
     private lateinit var problem: Button
     private lateinit var problemText: TextView
     private lateinit var steps: TextView
+    private lateinit var showButton: Button
+    private lateinit var showHint: TextView
+    private lateinit var notReceiving: TextView
     private val rows = LinkedHashMap<Check, TextView>()
     private lateinit var statsView: TextView
 
@@ -80,6 +85,7 @@ class XboxActivity : Activity(), PadUi {
             radioFactory(this), StoredSubscriptions(), log, { battery.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY) },
             onReady = { handler.post { onReady(it) } },
         )
+        server.keepLink(prefs.getBoolean(KEEP_LINK, false))
         session = ControllerSession(server, this)
         buildScreen()
         show(controller = false)
@@ -191,7 +197,9 @@ class XboxActivity : Activity(), PadUi {
         val paired = adapter?.bondedDevices.orEmpty().map { it.address }.toSet()
         prefs.edit().putStringSet(SUBSCRIBED, prefs.getStringSet(SUBSCRIBED, null).orEmpty() intersect paired).apply()
     } catch (e: SecurityException) {
-        log.event("permission refused")
+        log.event(e.javaClass.simpleName)
+    } catch (e: IllegalStateException) {
+        log.event(e.javaClass.simpleName)
     }
 
     private inner class StoredSubscriptions : XboxServer.Subscriptions {
@@ -206,6 +214,14 @@ class XboxActivity : Activity(), PadUi {
     private fun onReady(value: Boolean) {
         ready = value
         session.onConnected(ready && playing)
+        showReady()
+    }
+
+    private fun showReady() {
+        showButton.isEnabled = ready
+        showButton.alpha = if (ready) 1f else 0.4f
+        showHint.visibility = if (ready) View.GONE else View.VISIBLE
+        notReceiving.visibility = if (playing && !ready) View.VISIBLE else View.GONE
     }
 
     override fun padChanged(state: PadState) {
@@ -221,6 +237,7 @@ class XboxActivity : Activity(), PadUi {
         session.onConnected(ready && playing)
         this.controller.visibility = if (controller) View.VISIBLE else View.GONE
         list.visibility = if (controller) View.GONE else View.VISIBLE
+        showReady()
         requestedOrientation = if (controller) ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE else ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
         showSystemBars(!controller)
         root.requestLayout()
@@ -266,12 +283,30 @@ class XboxActivity : Activity(), PadUi {
         problem = button(R.string.permission_allow, R.color.accent, R.color.on_accent, ::onProblemTapped)
         for (c in Check.values()) rows[c] = text(16f)
         statsView = text(14f, R.color.text_dim)
-        button(R.string.xbox_show, R.color.accent, R.color.on_accent) { show(controller = true) }
+        showButton = button(R.string.xbox_show, R.color.accent, R.color.on_accent) { show(controller = true) }
+        showHint = text(14f, R.color.text_dim).apply { setText(R.string.xbox_show_wait) }
         button(R.string.xbox_copy, R.color.key, R.color.text, ::copyReport)
+        column.addView(Switch(this).apply {
+            setText(R.string.xbox_keep_link)
+            textSize = 16f
+            minHeight = dp(48)
+            setTextColor(getColor(R.color.text))
+            isChecked = prefs.getBoolean(KEEP_LINK, false)
+            setOnCheckedChangeListener { _, on ->
+                prefs.edit().putBoolean(KEEP_LINK, on).apply()
+                server.keepLink(on)
+            }
+        }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = column.dp(12) })
+        text(14f, R.color.text_dim).setText(R.string.xbox_keep_link_hint)
         steps = text(15f, R.color.text_dim).apply { setText(R.string.steps) }
 
         list = ScrollView(this).apply { addView(column) }
         controller = ControllerView(this, session, onKeyboard = { show(controller = false) }, onMenu = null)
+        notReceiving = TextView(this).apply {
+            setText(R.string.xbox_not_receiving)
+            textSize = 14f
+            setTextColor(getColor(R.color.pad_b))
+        }
         root = object : FrameLayout(this) {
             override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
                 super.onLayout(changed, l, t, r, b)
@@ -284,6 +319,7 @@ class XboxActivity : Activity(), PadUi {
             setBackgroundColor(getColor(R.color.background))
             addView(list)
             addView(controller)
+            addView(notReceiving, FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.CENTER_HORIZONTAL))
         }
         setContentView(root)
         if (Build.VERSION.SDK_INT >= 30) {
@@ -319,6 +355,7 @@ class XboxActivity : Activity(), PadUi {
                 Detail.GONE -> getString(R.string.detail_gone)
                 null -> null
             },
+            line.map?.let { getString(R.string.detail_map, it.bytes, it.offset, it.mtu?.let { m -> "MTU $m" } ?: getString(R.string.detail_mtu_unknown)) },
             getString(R.string.xbox_seconds, XboxLog.seconds(line.atMs)).takeIf { line.mark != Mark.PENDING || line.detail != null },
         )
         return "$mark  ${getString(c.label)}" + if (more.isEmpty()) "" else more.joinToString(", ", " (", ")")
@@ -356,11 +393,12 @@ class XboxActivity : Activity(), PadUi {
     private fun report(): String {
         val lines = log.lines()
         val head = "${getString(R.string.xbox_name)} ${BuildConfig.VERSION_NAME} · ${Build.MANUFACTURER} ${Build.MODEL} · Android ${Build.VERSION.RELEASE} (${Build.VERSION.SDK_INT})"
-        return (listOf(head, "") + Check.values().map { describe(it, lines.getValue(it)) } + "" + stats + "" + log.events()).joinToString("\n")
+        return (listOf(head, "") + Check.values().map { describe(it, lines.getValue(it)) } + "" + stats + "" + "keep link ${if (prefs.getBoolean(KEEP_LINK, false)) "on" else "off"}" + log.events()).joinToString("\n")
     }
 
     companion object {
         private const val SUBSCRIBED = "subscribed"
+        private const val KEEP_LINK = "keepLink"
         private const val BACK_MS = 2_000L
         private val PERMISSIONS = if (Build.VERSION.SDK_INT >= 31) {
             arrayOf(Manifest.permission.BLUETOOTH_CONNECT, Manifest.permission.BLUETOOTH_ADVERTISE)

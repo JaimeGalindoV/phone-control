@@ -322,7 +322,7 @@ Orden recomendado; P-D1 empieza **antes** de volver a vincular.
 
 El modo control se aprueba cuando pasan C-1 a C-14 y no quedan errores graves abiertos.
 
-## 9. App de prueba Xbox (`DESIGN_XBOX_TEST.md` v1.1)
+## 9. App de prueba Xbox (`DESIGN_XBOX_TEST.md` v1.2)
 
 | ID | Dónde | Prueba | AC |
 |---|---|---|---|
@@ -338,3 +338,7 @@ El modo control se aprueba cuando pasan C-1 a C-14 y no quedan errores graves ab
 | X-INF | BUILD | El reporte copiado no tiene direcciones, nombres ni texto | X-6 |
 | X-APP | BUILD | La app real pasa todas sus pruebas y su APK no cambia de permisos ni servicios | X-7 |
 | X-D | DEVICE | Pasos 2 a 7 de la sección 5; el resultado se clasifica de R1 a R6 | X-8 |
+| X-LINK | BUILD | Mantener enlace apagado: nunca se llama a `connect` en un recorrido completo. Encendido: una vez por conexión, después de vincular y con `autoConnect` en true | X-13 |
+| X-RESP | BUILD | Una respuesta exacta por petición, también si algo lanza `SecurityException` o `IllegalStateException`; la primera HID se contesta antes de `stopAdvertising` y `connect` | X-14 |
+| X-TRAZA | BUILD | Cada petición con su respuesta y en orden; 200 primeros y 100 últimos eventos; sin direcciones ni nombres | X-15 |
+| X-LISTO | BUILD | Mostrar control sigue a "lista", y la línea de aviso sobre el control también | X-16 |

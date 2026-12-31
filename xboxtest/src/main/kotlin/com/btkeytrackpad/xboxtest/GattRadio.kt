@@ -22,11 +22,13 @@ interface GattRadio {
     val canAdvertise: Boolean
     fun open(callback: BluetoothGattServerCallback): Boolean
     fun addService(service: BluetoothGattService): Boolean
-    fun respond(device: BluetoothDevice, requestId: Int, status: Int, offset: Int, value: ByteArray?)
+
+    /** What Android said: whether it took the answer. */
+    fun respond(device: BluetoothDevice, requestId: Int, status: Int, offset: Int, value: ByteArray?): Boolean
 
     /** False = Android did not take it, and no answer will come. */
     fun notify(device: BluetoothDevice, characteristic: BluetoothGattCharacteristic, value: ByteArray): Boolean
-    fun connect(device: BluetoothDevice)
+    fun connect(device: BluetoothDevice, autoConnect: Boolean)
     fun cancel(device: BluetoothDevice)
     fun close()
     fun advertise(withName: Boolean, callback: AdvertiseCallback)
@@ -48,9 +50,8 @@ class AndroidRadio(private val context: Context) : GattRadio {
 
     override fun addService(service: BluetoothGattService) = server?.addService(service) == true
 
-    override fun respond(device: BluetoothDevice, requestId: Int, status: Int, offset: Int, value: ByteArray?) {
-        server?.sendResponse(device, requestId, status, offset, value)
-    }
+    override fun respond(device: BluetoothDevice, requestId: Int, status: Int, offset: Int, value: ByteArray?) =
+        server?.sendResponse(device, requestId, status, offset, value) == true
 
     override fun notify(device: BluetoothDevice, characteristic: BluetoothGattCharacteristic, value: ByteArray): Boolean {
         val s = server ?: return false
@@ -61,8 +62,8 @@ class AndroidRadio(private val context: Context) : GattRadio {
         return s.notifyCharacteristicChanged(device, characteristic, false)
     }
 
-    override fun connect(device: BluetoothDevice) {
-        server?.connect(device, false)
+    override fun connect(device: BluetoothDevice, autoConnect: Boolean) {
+        server?.connect(device, autoConnect)
     }
 
     override fun cancel(device: BluetoothDevice) {

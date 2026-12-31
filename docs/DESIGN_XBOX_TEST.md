@@ -1,6 +1,6 @@
-# Phone as a real Xbox controller: findings and test app, v1.1
+# Phone as a real Xbox controller: findings and test app, v1.2
 
-Status: **v1.1 approved by QA on 2026-12-31** for building the test app (`reviews/DESIGN_XBOX_TEST_v1.1_QA.md`); section 9 records how the findings on v1 were resolved. Answers Jaime's result of 2026-12-31: Windows and the Eden emulator read the controller of `DESIGN_CONTROLLER.md` v1.2, but its inputs cannot be selected in Steam. Jaime wants a native identity (Xbox, Switch Pro or PlayStation), will not publish the app, and accepts a program on the laptop. References: "C" = `DESIGN_CONTROLLER.md`, "D" = `DESIGN.md`. **[device]** = only provable on real hardware.
+Status: **v1.2 approved by QA on 2026-12-31** for building 0.2.0 (`reviews/DESIGN_XBOX_TEST_v1.2_QA.md`); v1.1 was built as 0.1.0. It corrects the link after Jaime's first device test: section 10 has the diagnosis and the list of changes; section 9 records how the findings on v1 were resolved. Answers Jaime's result of 2026-12-31: Windows and the Eden emulator read the controller of `DESIGN_CONTROLLER.md` v1.2, but its inputs cannot be selected in Steam. Jaime wants a native identity (Xbox, Switch Pro or PlayStation), will not publish the app, and accepts a program on the laptop. References: "C" = `DESIGN_CONTROLLER.md`, "D" = `DESIGN.md`. **[device]** = only provable on real hardware.
 
 ## 1. Correction to C 2
 C 2 says the phone can only be a generic controller. That holds for the connection the app uses today (classic Bluetooth, `BluetoothHidDevice`): the API has no vendor or product ID. It misses a second way. Over **Bluetooth Low Energy** an app builds the whole HID device itself with a GATT server, including the PnP ID that carries vendor and product.
@@ -92,7 +92,10 @@ Neutral: `00 80 00 80 00 80 00 80 00 00 00 00 00 00 00 00`. It is a pure functio
 ### 4.4 Advertising and connection
 - Needs `isMultipleAdvertisementSupported` and a non-null `bluetoothLeAdvertiser`; if not, say so (result R3).
 - Advertise after all services are added: connectable, low latency, high power, no time limit. Data: service 1812 only. Scan response: the phone's name. If that fails with `ADVERTISE_FAILED_DATA_TOO_LARGE`, the name does not fit: try once more without a scan response and say so in the list. Never ask for classic visibility.
-- **Which device is the laptop**: the server also hears about the phone's other LE links, such as a watch. A connected device becomes the laptop only when it reads or writes any attribute of the HID service (a request refused for lack of encryption does not reach the app and does not count), or when it connects bonded and with a stored subscription. Only then: stop advertising, call `gattServer.connect(device, false)` once so that Android keeps the link for this app, and show "laptop connected". While there is a laptop, the HID requests of any other device are answered with `GATT_FAILURE`. Everything below, including `STALLED` and closing, acts only on the laptop; other devices are never connected, cancelled or shown. Advertising starts again when the laptop leaves.
+- **Which device is the laptop**: the server also hears about the phone's other LE links, such as a watch. A connected device becomes the laptop only when it reads or writes any attribute of the HID service (a request refused for lack of encryption does not reach the app and does not count), or when it connects bonded and with a stored subscription. Only then: stop advertising and show "laptop connected". **Do not call `gattServer.connect`** (section 10). While there is a laptop, the HID requests of any other device are answered with `GATT_FAILURE`. Everything below, including `STALLED` and closing, acts only on the laptop; other devices are never connected, cancelled or shown. Advertising starts again when the laptop leaves.
+- **Keep link** is a switch on the list, off by default and saved. Only when it is on, `gattServer.connect(device, true)` is called once per connection, after the laptop is bonded. `autoConnect` is `true`, never `false`. It is a second try without another build, in case Android drops the link by itself.
+- **Answer first**: the response to the request that makes a device the laptop goes out before anything else that follows from it (stopping advertising, `connect`).
+- **Every request that needs a response gets exactly one**, also when handling it throws: then `GATT_FAILURE`, and an event with the exception's class name. `IllegalStateException` is caught wherever `SecurityException` is (QA finding X-01).
 - Reading encrypted values makes Windows start the pairing; Android shows its own dialog.
 - **Subscription**: 2902 of the input report written with `01 00` stores it for that address; `00 00` deletes it, and so does `BOND_NONE`. Windows need not write it again after reconnecting to a bonded phone, so it is restored when that bonded device connects. **Ready to send** = laptop connected, bonded and subscribed; before that nothing goes to the scheduler, and on becoming ready one neutral report goes out.
 - **Sending**: `PadScheduler` as in C 3.3. Its report format becomes a constructor parameter, a function from `PadState` to bytes, whose default is today's `toReport`; neutral and all comparisons use that same function. The test app passes `XboxReport.of`.
@@ -106,14 +109,18 @@ Neutral: `00 80 00 80 00 80 00 80 00 00 00 00 00 00 00 00`. It is a pure functio
 ### 4.5 Screen
 Portrait: a list of checks, **Show controller** and **Copy report**. Show controller opens the screen of C 6 in landscape, without its ⋮ and with its keyboard button returning to the list.
 
-The list, each line pending / OK / failed with its code and the seconds since start: LE available; each service added; advertising; laptop connected; paired; PnP ID read; report map read to its end; subscribed; reports sent and failed; reports per second; average and worst time until **Android** took a report (labelled so: it is not the delay to the laptop); late callbacks; rumble received. The report also has the `instanceId` of every characteristic, for each time the server was opened: if they change, a failed reconnection may come from Windows remembering the old ones. **Copy report** puts the list, phone model, Android version and app version on the clipboard. It has no addresses, names or typed text.
+The list, each line pending / OK / failed with its code and the seconds since start: LE available; each service added; advertising; laptop connected; paired; PnP ID read; report map read (with the bytes offered from the last offset and the MTU, or "MTU unknown": the app cannot know that it was read to its end, so it no longer says so); subscribed; reports sent and failed; reports per second; average and worst time until **Android** took a report (labelled so: it is not the delay to the laptop); late callbacks; rumble received. **Trace**: one event for each connection and disconnection (with `status`), each MTU change, each bond change, and each GATT request: read or write, the characteristic or descriptor (`2A4B`, `2A4D in 2902`...), offset, the status answered, the bytes offered and what `sendResponse` returned. Devices appear only as A, B, C in order of appearance. Equal consecutive events become one with a count. The first 200 events after each opening of the server are kept, and then the newest 100. The first line says whether Keep link is on.
+
+**Show controller** is disabled, with "Available when the laptop is ready" under it, until the laptop is ready (4.4). If that is lost while the controller is showing, the line "The laptop is not receiving" appears at its top, and goes when it is ready again. Before, the controls were drawn but did nothing, without a reason.
+
+The report also has the `instanceId` of every characteristic, for each time the server was opened: if they change, a failed reconnection may come from Windows remembering the old ones. **Copy report** puts the list, phone model, Android version and app version on the clipboard. It has no addresses, names or typed text.
 
 Texts in English and Spanish as always. The steps of section 5 are shown under the list until the laptop connects.
 
 ## 5. Test with the phone and the laptop
 Pairing over LE may replace or disturb the present pairing for keyboard and mouse. That is recovered by removing the phone in Windows and pairing with the real app again.
 1. Close the real app. In Windows, remove the phone; in the phone's Bluetooth settings, forget the laptop.
-2. **Leave the phone's Bluetooth settings**: while they are open, Windows may also find the phone as a classic device. Open Xbox test. In Windows: Add device > Bluetooth, choose the phone and accept the code on both. If Windows says it is paired but "report map read" stays pending for 30 seconds, it took the classic one: remove the phone in Windows and try again, up to twice.
+2. **Leave the phone's Bluetooth settings**: while they are open, Windows may also find the phone as a classic device. Open Xbox test. In Windows: Add device > Bluetooth, choose the phone and accept the code on both. If Windows says it is paired but "laptop connected" stays pending for 30 seconds, it took the classic one: remove the phone in Windows and try again, up to twice.
 3. Device Manager: is there "Bluetooth LE XINPUT compatible input device"? In Steam > Settings > Controller, does it appear as an Xbox controller?
 4. Show controller: test every control in Steam's controller test, circle a stick quickly for 10 seconds and let go (the laptop must stop at once), then play 10 minutes. Does the stick lag more and more?
 5. Leave the app and return, then turn the laptop's Bluetooth off and on: does it reconnect by itself?
@@ -143,9 +150,13 @@ If several apply, the first of R3, R6, R2, R4, R5, R1 that fits decides.
 | X-6 | The copied report has no address, device name or typed text | review |
 | X-7 | The real app's code behaves as before: all its tests pass, and its APK has no new service or permission | JVM + build |
 | X-8 | Section 5, steps 2 to 7 | DEV |
-| X-9 | With another device connected first, and one connecting later, advertising goes on until the laptop uses the HID service; `connect` and `cancelConnection` are never called on the other device | build |
+| X-9 | With another device connected first, and one connecting later, advertising goes on until the laptop uses the HID service; `cancelConnection` is never called on the other device, nor `connect` with Keep link on | build |
 | X-10 | Show controller, turning the phone and returning to the list keep the same activity and server, without `onStop` | build |
 | X-11 | A phone name that does not fit: advertises without it and says so | build |
+| X-13 | With Keep link off, `connect` is never called, in a complete walk: connect, bond, read everything, subscribe, send, drop, reconnect. With it on, once per connection, after bonding, with `autoConnect` true | build |
+| X-14 | Each request that needs a response gets exactly one, also when its handling throws; the first HID one is answered before `stopAdvertising` and `connect` | build |
+| X-15 | The trace shows each request with its answer, in order, and no address or name | build |
+| X-16 | Show controller follows ready, and the line on the controller too | build |
 | X-12 | `PadScheduler` with `XboxReport.of` passes the same scheduler tests as with its default | JVM |
 
 ## 8. Not in this version
@@ -167,3 +178,18 @@ Review: `reviews/DESIGN_XBOX_TEST_v1_QA.md`. All 13 accepted.
 | 9 | 4.4 sending; X-12 |
 | 10 | 4.5 `instanceId` |
 | 12, 13 | 3 and 2 |
+
+## 10. First device test (0.1.0, Honor MTN-NX3, Android 17) and v1.2
+**What the report shows.** The phone offers the services, Windows finds it, pairs, and reads the Xbox PnP ID. So most of the doubts of section 1 are answered well. But Windows never subscribed, so nothing could be sent, and the controller on the screen did not react. Whether Steam sees it is still not known.
+
+**Where it stops.** The two connections that nobody closed ended 30.4 s and 30.3 s after the laptop's first HID request (48.4 to 78.8 s, 96.3 to 126.6 s). 30 seconds is the time Bluetooth gives a GATT request to be answered before the link is dropped. So one answer very probably never reached the laptop, although the app answers all of them. ("Report map" pending proves little: 0.1.0 supposed an MTU of 23 when Android had not told it.)
+
+**Probable cause: an error in this design.** v1.1 told the app to call `gattServer.connect(device, false)` as soon as the laptop made its first HID request.
+- In [Android's source](https://android.googlesource.com/platform/system/bt/+/0e42408b91f9581f0177ce86fd1074fb825bad2b/btif/src/btif_gatt_server.cc) (an older version), a direct connection without a stated transport to a device that has both kinds of Bluetooth, as a laptop does, goes over **classic** Bluetooth, not LE. That opens a second link to the same laptop.
+- Android's `GattService` (an older version too) chooses the link for an answer **by address only**. With two links, the answer can go out on the wrong one, and the laptop waits its 30 seconds.
+
+This fits every line of the report, but it is not proven: Android 17's own source was not read, and 0.1.0 does not log single requests. That is why v1.2 also adds the trace.
+
+**Changes** (agreed with QA's own diagnosis): no `connect`; answer first; the Keep link switch as a second try; the map line says only what is known; one answer for every request, whatever happens; the trace; Show controller only when it can work; criteria X-13 to X-16. Services, map, PnP ID, reports and `NotifyGate` do not change.
+
+**Next.** This is R6, so 0.2.0 is **the one corrected build**. Repeat section 5 from step 1: removing the phone in Windows and the laptop in the phone is needed, because Windows may have kept the failed attempt. If "laptop subscribed" is not reached within a minute, copy the report, turn Keep link on, and repeat from step 1 once. If neither works, x360ce.
