@@ -10,9 +10,18 @@ data class Translation(val frames: List<KeyFrame>, val skipped: List<Int>)
 class TextTranslator(var layout: LayoutId) {
     private var leds: HostLeds? = null
 
+    /** NumLock was tapped for an Alt code and counts as on. */
+    private var numLockTapped = false
+
     /** Null on disconnect: the state of the lights is unknown again. */
     fun onLeds(leds: HostLeds?) {
         this.leds = leds
+        numLockTapped = false
+    }
+
+    /** Back to the last LED report: the tap on NumLock may never have been sent. */
+    fun forgetNumLock() {
+        numLockTapped = false
     }
 
     fun text(s: String): Translation {
@@ -40,6 +49,17 @@ class TextTranslator(var layout: LayoutId) {
         return key(stroke.usage, if (stroke.letter) mods else mods or stroke.mods)
     }
 
+    /** One character while only Shift is active: the capital, also when it takes two strokes, or the key plus Shift. */
+    fun shifted(codePoint: Int): Translation {
+        val c = String(Character.toChars(codePoint))
+        if (Character.isLetter(codePoint)) {
+            val capital = Character.toUpperCase(codePoint)
+            return text(if (Typable.isTypable(capital)) String(Character.toChars(capital)) else c)
+        }
+        val stroke = Layouts.strokes(layout, codePoint)?.singleOrNull()
+        return if (stroke?.mods == 0) Translation(key(stroke.usage, Mod.SHIFT), emptyList()) else text(c)
+    }
+
     private fun withCaps(s: KeyStroke): Int =
         if (s.letter && leds?.caps == true) s.mods xor Mod.SHIFT else s.mods
 
@@ -50,10 +70,9 @@ class TextTranslator(var layout: LayoutId) {
 
     /** Alt stays held from the first digit to the last; releasing it types the character. */
     private fun MutableList<KeyFrame>.altCode(byte: Int) {
-        val known = leds
-        if (known != null && !known.num) {
+        if (leds?.num == false && !numLockTapped) {
             tap(0, Key.NUM_LOCK)
-            leds = known.copy(num = true)
+            numLockTapped = true
         }
         add(KeyFrame(Mod.ALT, 0))
         for (digit in intArrayOf(0, byte / 100, byte / 10 % 10, byte % 10)) {

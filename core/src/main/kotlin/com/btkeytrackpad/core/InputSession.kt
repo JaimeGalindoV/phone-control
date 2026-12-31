@@ -35,6 +35,12 @@ class InputSession(
     private val recognizer = GestureRecognizer(gestures)
     private val accelerator = PointerAccelerator()
 
+    /** The last text given to [onBuffer], to know whether the phone's buffer is empty. */
+    private var buffer = ""
+
+    /** Modifiers of the first press of a key that is being held. */
+    private var heldKeyMods = 0
+
     var connected = false
         private set
 
@@ -60,13 +66,16 @@ class InputSession(
 
     /** Lets go of everything on the laptop, for leaving the screen or losing the focus. */
     fun releaseAll() {
-        if (connected) sink.releaseAll()
+        sink.releaseAll()
+        translator.forgetNumLock()
         forgetInput()
     }
 
-    /** Starts a new text buffer. Call it too when the typing mode changes. */
+    /** Starts a new text buffer. Does not bother the phone's keyboard if the buffer is already empty. */
     fun reset() {
         mirror.reset()
+        if (buffer.isEmpty()) return
+        buffer = ""
         ui.resetBuffer()
     }
 
@@ -83,99 +92,112 @@ class InputSession(
     /** The phone's text buffer changed. [composing] = its keyboard is still working on a word. */
     fun onBuffer(text: String, caret: Int, composing: Boolean) {
         if (!connected) {
-            if (text.isNotEmpty()) reset()
+            if (text.isNotEmpty()) ui.resetBuffer()
             return
         }
-        var startOver = !composing && text.length > MAX_BUFFER
+        buffer = text
         val ops = mirror.update(text, caret)
+        val shortcut = latch.active() != 0 && ops.any { it is EditOp.Insert || it is EditOp.Backspace }
         val onlyDeletes = ops.none { it is EditOp.Insert }
-        for (op in ops) {
-            when (op) {
-                is EditOp.Backspace -> {
-                    startOver = startOver || (onlyDeletes && latch.active() != 0)
-                    if (onlyDeletes) keyWithModifiers(Key.BACKSPACE, 0, op.n) else send(translator.key(Key.BACKSPACE, count = op.n))
-                }
-                is EditOp.Left -> send(translator.key(Key.LEFT, count = op.n))
-                is EditOp.Right -> send(translator.key(Key.RIGHT, count = op.n))
-                is EditOp.Insert -> startOver = insert(op.text) || startOver
-            }
+        for (op in ops) when (op) {
+            is EditOp.Backspace -> if (onlyDeletes) key(Key.BACKSPACE, latch.active(), op.n) else send(translator.key(Key.BACKSPACE, count = op.n))
+            is EditOp.Left -> send(translator.key(Key.LEFT, count = op.n))
+            is EditOp.Right -> send(translator.key(Key.RIGHT, count = op.n))
+            is EditOp.Insert -> insert(op.text)
         }
-        if (startOver) reset()
+        val newLine = ops.any { it is EditOp.Insert && ('\n' in it.text || '\t' in it.text) }
+        if (shortcut || newLine || (!composing && text.length > MAX_BUFFER)) reset()
+    }
+
+    /**
+     * Backspace pressed on the phone. True = the app deletes the selection, or the character before the caret, from
+     * its buffer and calls [onBuffer]. False = already handled here.
+     */
+    fun backspaceKey(mods: Int = 0, selection: Boolean = false): Boolean {
+        if (!connected) return false
+        val active = mods or latch.active()
+        if (active == 0 && (selection || mirror.caret > 0)) return true
+        key(Key.BACKSPACE, active, 1)
+        if (active != 0) reset()
+        return false
     }
 
     /** Backspaces that reach text the phone's buffer does not hold. */
     fun backspace(count: Int) {
         if (!connected || count <= 0) return
-        val shortcut = latch.active() != 0
-        keyWithModifiers(Key.BACKSPACE, 0, count.coerceAtMost(MAX_EXTRA_BACKSPACES))
-        if (shortcut) reset()
+        val mods = latch.active()
+        key(Key.BACKSPACE, mods, count.coerceAtMost(MAX_EXTRA_BACKSPACES))
+        if (mods != 0) reset()
     }
 
-    /** Enter, arrows, Esc and the like. [mods] are those held on a physical keyboard. */
-    fun specialKey(usage: Int, mods: Int = 0) {
+    /** Enter, arrows, Esc and the like. [mods] are those held on a physical keyboard; [repeat] = the key is still down. */
+    fun specialKey(usage: Int, mods: Int = 0, repeat: Boolean = false) {
         if (!connected) return
-        keyWithModifiers(usage, mods, 1)
+        if (!repeat) heldKeyMods = mods or latch.active()
+        key(usage, heldKeyMods, 1)
         reset()
     }
 
     /** A character typed on a physical keyboard while holding [mods]. */
     fun chord(codePoint: Int, mods: Int) {
         if (!connected) return
-        val frames = translator.chord(codePoint, mods or latch.active())
-        if (frames != null) send(frames) else ui.cantType(listOf(codePoint))
-        useUpModifiers()
+        shortcut(codePoint, mods or latch.active())
         reset()
     }
 
-    /** Types [text] as it is, for checking the layout. */
+    /** The test line: types [text] with every modifier off. */
     fun type(text: String) {
         if (!connected) return
-        latch.consumeOnce()
+        run(recognizer.endTapWindow())
+        latch.clear()
+        sink.heldModifiers(0)
         ui.modifiersChanged()
-        plain(text)
+        send(translator.text(text))
         reset()
     }
 
-    /** True when the phone's buffer has to start again. */
-    private fun insert(text: String): Boolean {
-        if (latch.active() == 0) {
-            plain(text)
-            return '\n' in text
+    private fun insert(text: String) {
+        val mods = latch.active()
+        when {
+            mods == 0 -> send(translator.text(text))
+            mods == Mod.SHIFT -> insertShifted(text)
+            text.codePointCount(0, text.length) == 1 -> shortcut(text.codePointAt(0), mods)
+            // A whole word must not become a shortcut plus loose text: nothing is sent and the modifiers stay.
+            else -> Unit
         }
-        var rest = text
-        while (rest.isNotEmpty() && latch.active() != 0) {
-            val cp = rest.codePointAt(0)
-            rest = rest.substring(Character.charCount(cp))
-            withModifiers(cp)
-            useUpModifiers()
-        }
-        if (rest.isNotEmpty()) plain(rest)
-        return true
     }
 
-    private fun withModifiers(cp: Int) {
-        val mods = latch.active()
-        if (mods == Mod.SHIFT && Character.isLetter(cp)) { // á and ñ need the capital, not one key plus Shift
-            val upper = Character.toUpperCase(cp).takeIf { Typable.isTypable(it) } ?: cp
-            val locked = latch.locked()
-            if (locked != 0) sink.heldModifiers(0)
-            plain(String(Character.toChars(upper)))
-            if (locked != 0) sink.heldModifiers(locked)
+    /** Only Shift is active, which is still typing text. */
+    private fun insertShifted(text: String) {
+        val locked = latch.locked()
+        if (locked != 0) {
+            // A Shift that is really held would spoil dead keys and Alt codes.
+            run(recognizer.endTapWindow())
+            sink.heldModifiers(0)
+            text.codePoints().forEach { send(translator.shifted(it)) }
+            sink.heldModifiers(locked)
             return
         }
-        val frames = translator.chord(cp, mods)
-        if (frames != null) send(frames) else ui.cantType(listOf(cp))
+        val first = text.codePointAt(0)
+        send(translator.shifted(first))
+        useUpModifiers()
+        send(translator.text(text.substring(Character.charCount(first))))
     }
 
-    private fun plain(text: String) {
-        val t = translator.text(text)
+    private fun shortcut(codePoint: Int, mods: Int) {
+        val frames = translator.chord(codePoint, mods)
+        if (frames != null) send(frames) else ui.cantType(listOf(codePoint))
+        useUpModifiers()
+    }
+
+    private fun key(usage: Int, mods: Int, count: Int) {
+        send(translator.key(usage, mods, count))
+        useUpModifiers()
+    }
+
+    private fun send(t: Translation) {
         send(t.frames)
         if (t.skipped.isNotEmpty()) ui.cantType(t.skipped)
-    }
-
-    private fun keyWithModifiers(usage: Int, mods: Int, count: Int) {
-        send(translator.key(usage, mods or latch.active(), count))
-        useUpModifiers()
     }
 
     private fun send(frames: List<KeyFrame>) {
@@ -188,20 +210,21 @@ class InputSession(
 
     fun tapModifier(mod: Int) {
         if (!connected) return
+        run(recognizer.endTapWindow())
         val alone = latch.tap(mod)
         sink.heldModifiers(latch.locked())
-        if (alone) {
-            send(listOf(KeyFrame(mod, 0), KeyFrame(0, 0)))
-            reset()
-        }
+        if (alone) send(listOf(KeyFrame(mod, 0), KeyFrame(0, 0)))
         ui.modifiersChanged()
+        reset()
     }
 
     fun lockModifier(mod: Int) {
         if (!connected) return
+        run(recognizer.endTapWindow())
         latch.longPress(mod)
         sink.heldModifiers(latch.locked())
         ui.modifiersChanged()
+        reset()
     }
 
     private fun useUpModifiers() {

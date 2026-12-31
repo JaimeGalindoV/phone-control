@@ -46,9 +46,12 @@ class ReportSchedulerTest {
         s.move(5, 5); s.move(-5, -5); assertTrue(s.next().isEmpty()); assertFalse(s.hasWork())
     }
 
-    @Test fun `button is held three ticks`() {
+    @Test fun `button is held 24 ms, also across a pause and a retry`() {
         val s = ReportScheduler(); s.button(2, true); s.button(2, false)
         assertEquals(listOf(1, 0, 0, 1), (1..4).map { s.next().size }); assertFalse(s.hasWork())
+        for ((ms, up) in listOf(23L to 0, 24L to 1)) { val p = ReportScheduler(); p.button(1, true); p.tick(0); p.button(1, false); assertEquals("$ms", up, p.tick(ms).size) }
+        val f = ReportScheduler(); f.button(1, true); f.button(1, false); f.tick(0); f.onSendResult(2, false); f.tick(8); f.onSendResult(2, true)
+        assertEquals(0, f.tick(31).size); assertEquals(1, f.tick(32).size)
     }
 
     @Test fun `type, tap, type arrives in order`() {
@@ -66,19 +69,41 @@ class ReportSchedulerTest {
         s.setHeldModifiers(4); s.keys(t.key(Key.TAB)); assertEquals(listOf(k(4, 0), k(4, 0x2B), k(4, 0), k(4, 0)), s.drain())
     }
 
+    @Test fun `idle report repeats once 32 ms after a release`() {
+        val s = ReportScheduler(); s.setHeldModifiers(1); s.next(); s.releaseAll(); s.onSendResult(1, true); s.onSendResult(2, true)
+        assertEquals(listOf(k(0, 0)), s.drain())
+    }
+
+    @Test fun `failed release drops input until it arrives`() {
+        val s = ReportScheduler(); s.keys(t.text("a").frames); s.next(); s.releaseAll()
+        assertEquals(SendOutcome.NONE, s.onSendResult(1, false)); assertEquals(SendOutcome.NONE, s.onSendResult(2, false))
+        s.keys(t.text("b").frames); s.setHeldModifiers(1); s.move(5, 5); s.scroll(1, 0); s.button(1, true)
+        repeat(10) { assertEquals(listOf(k(0, 0), m(0, 0, 0)), s.next().map { row(it) }); assertEquals(SendOutcome.NONE, s.onSendResult(1, false)); assertEquals(SendOutcome.NONE, s.onSendResult(2, false)) }
+        s.next(); assertEquals("the other one is still pending", SendOutcome.NONE, s.onSendResult(1, true)); s.onSendResult(2, false)
+        assertEquals(listOf(m(0, 0, 0)), s.next().map { row(it) }.filter { it[0] == 2 }); assertEquals(SendOutcome.RECOVERED, s.onSendResult(2, true))
+        s.onSendResult(1, true); assertEquals("nothing of the dropped input", listOf(k(0, 0)), s.drain()); s.keys(t.text("c").frames); assertEquals(k(0, 6), row(s.next().single()))
+    }
+
+    @Test fun `a release that keeps failing stalls after two seconds, once`() {
+        val s = ReportScheduler(); s.tick(0); s.releaseAll(); s.onSendResult(1, true); s.onSendResult(2, false)
+        fun at(ms: Long): SendOutcome { val out = s.tick(ms); assertTrue(out.any { it.id == 2 }); out.filter { it.id == 1 }.forEach { _ -> s.onSendResult(1, true) }; return s.onSendResult(2, false) }
+        assertEquals(SendOutcome.NONE, at(1000)); assertEquals(SendOutcome.NONE, at(2999)); assertEquals(SendOutcome.STALLED, at(3000)); assertEquals(SendOutcome.NONE, at(3008))
+        s.clear(); assertFalse(s.hasWork()); s.move(1, 0); assertEquals(1, s.tick(4000).size)
+    }
+
     @Test fun `release all from the middle of anything`() {
         val busy = listOf<(ReportScheduler) -> Unit>({ it.keys(t.text("a").frames) }, { it.keys(t.text("ñ").frames) },
             { it.button(1, true); it.move(900, 0) }, { it.setHeldModifiers(1) })
         for (b in busy) for (ticks in 0..4) {
             val s = ReportScheduler(); b(s); repeat(ticks) { s.next() }
-            assertEquals(listOf(k(0, 0), m(0, 0, 0)), s.releaseAll().map { row(it) }); assertFalse(s.hasWork()); assertTrue(s.next().isEmpty())
-            s.keys(t.text("a").frames); assertEquals("no modifier left", k(0, 4), row(s.next().single()))
+            assertEquals(listOf(k(0, 0), m(0, 0, 0)), s.releaseAll().map { row(it) }); assertTrue(s.next().isEmpty())
+            s.onSendResult(1, true); s.onSendResult(2, true); s.keys(t.text("a").frames); assertEquals("no modifier left", k(0, 4), row(s.next().single()))
         }
     }
 
     @Test fun `release mouse keeps the keyboard, clear sends nothing`() {
         val s = ReportScheduler(); s.button(1, true); s.next(); s.keys(t.text("a").frames)
-        assertEquals(listOf(m(0, 0, 0)), s.releaseMouse().map { row(it) }); assertEquals(3, s.drain().size)
+        assertEquals(listOf(m(0, 0, 0)), s.releaseMouse().map { row(it) }); s.onSendResult(2, true); assertEquals(3, s.drain().size)
         s.setHeldModifiers(2); s.next(); s.clear(); assertFalse(s.hasWork()); assertArrayEquals(ByteArray(8), s.lastReport(1)); assertArrayEquals(ByteArray(5), s.lastReport(2))
     }
 
@@ -89,8 +114,8 @@ class ReportSchedulerTest {
 
     @Test fun `failed report is repeated on three ticks and then given up`() {
         val s = ReportScheduler(); s.keys(t.text("a").frames); s.button(1, true)
-        for (i in 0..3) { assertEquals(listOf(k(0, 4)), s.next().map { row(it) }); assertEquals(i == 3, s.onSendResult(1, false)) }
-        val r = ReportScheduler(); r.keys(t.text("a").frames); r.next(); r.onSendResult(1, false); r.next(); assertFalse(r.onSendResult(1, true))
+        for (i in 0..3) { assertEquals(listOf(k(0, 4)), s.next().map { row(it) }); assertEquals(if (i == 3) SendOutcome.GIVE_UP else SendOutcome.NONE, s.onSendResult(1, false)) }
+        val r = ReportScheduler(); r.keys(t.text("a").frames); r.next(); r.onSendResult(1, false); r.next(); assertEquals(SendOutcome.NONE, r.onSendResult(1, true))
         assertEquals("goes on where it was", k(0, 0), row(r.next().single()))
         val d = ReportScheduler(); d.button(1, true); d.keys(t.text("a").frames); assertEquals(1, d.next().size); d.onSendResult(2, false)
         assertEquals("keys wait for the failed click", listOf(m(1, 0, 0)), d.next().map { row(it) }); d.onSendResult(2, true); assertEquals(k(0, 4), row(d.next().single()))

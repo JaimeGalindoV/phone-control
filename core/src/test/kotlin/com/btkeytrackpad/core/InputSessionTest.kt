@@ -7,7 +7,7 @@ import org.junit.Test
 class InputSessionTest {
     private class Rig(layout: LayoutId = LayoutId.ES_LATAM) : InputSink, InputUi {
         val host = WindowsHost(layout); val queue = ReportScheduler(); val cant = ArrayList<Int>()
-        var resets = 0; val clicks = ArrayList<Pair<Int, String>>(); var button = 0; val clickMods = ArrayList<Int>(); var lastMods = 0
+        var resets = 0; var releases = 0; var latchCalls = 0; val clicks = ArrayList<Pair<Int, String>>(); var button = 0; val clickMods = ArrayList<Int>(); var lastMods = 0
         var x = 0; var wheel = 0; val rows = ArrayList<OutReport>(); var now = 0L
         val s = InputSession(layout, this, this).apply { onConnected(true) }
         var buf = ""
@@ -16,11 +16,11 @@ class InputSessionTest {
         override fun move(dx: Int, dy: Int) = queue.move(dx, dy)
         override fun scroll(wheel: Int, pan: Int) = queue.scroll(wheel, pan)
         override fun button(button: Int, down: Boolean) = queue.button(button, down)
-        override fun releaseAll() = queue.releaseAll().forEach(::deliver)
-        override fun releaseMouse() = queue.releaseMouse().forEach(::deliver)
+        override fun releaseAll() { releases++; if (s.connected) queue.releaseAll().forEach { deliver(it); queue.onSendResult(it.id, true) } }
+        override fun releaseMouse() = queue.releaseMouse().forEach { deliver(it); queue.onSendResult(it.id, true) }
         override fun resetBuffer() { resets++; buf = "" }
         override fun cantType(codePoints: List<Int>) { cant += codePoints }
-        override fun modifiersChanged() {}
+        override fun modifiersChanged() { latchCalls++ }
         fun deliver(r: OutReport) {
             rows += r
             if (r.id == 1) { lastMods = r.data[0].toInt(); host.keyboard(r.data) } else {
@@ -60,7 +60,7 @@ class InputSessionTest {
     }
 
     @Test fun `G-10 modifiers with backspace, enter and accents`() {
-        val r = Rig(); r.add("hola"); r.s.tapModifier(Mod.CTRL); r.ime("hol"); r.s.tapModifier(Mod.CTRL); r.s.backspace(1)
+        val r = Rig(); r.add("hola"); r.s.tapModifier(Mod.CTRL); assertFalse(r.s.backspaceKey()); r.s.tapModifier(Mod.CTRL); r.s.backspace(1)
         r.s.tapModifier(Mod.ALT); r.s.specialKey(Key.ENTER); r.drain()
         assertEquals(listOf(Pos(1, 0x2A), Pos(1, 0x2A), Pos(4, 0x28)), r.host.chords)
         val u = Rig(); u.s.tapModifier(Mod.SHIFT); u.add("á"); u.add("é"); u.s.lockModifier(Mod.SHIFT); u.add("ñ"); u.add("ó"); u.add("1"); u.s.tapModifier(Mod.SHIFT); u.add("1"); u.drain()
@@ -81,14 +81,48 @@ class InputSessionTest {
 
     @Test fun `AC-14 release all and touch cancel`() {
         val r = Rig(); r.s.lockModifier(Mod.CTRL); r.add("abc"); r.tap(0); repeat(3) { r.queue.tick(r.now).forEach(r::deliver) }
-        r.s.releaseAll(); assertFalse(r.queue.hasWork()); r.host.assertIdle(); assertEquals(0, r.button); assertEquals(LatchState.OFF, r.s.modifier(Mod.CTRL)); assertNull(r.s.deadline())
+        r.s.releaseAll(); r.drain(); r.host.assertIdle(); assertEquals(0, r.button); assertEquals(LatchState.OFF, r.s.modifier(Mod.CTRL)); assertNull(r.s.deadline())
         val sent = r.rows.size; r.touch(TouchType.MOVE, 200, 80f); r.touch(TouchType.UP, 220); assertEquals(sent, r.rows.size)
-        r.tap(1000); r.drain(); assertEquals(1, r.button); r.touch(TouchType.DOWN, 1100); r.touch(TouchType.CANCEL, 1120); assertEquals(0, r.button)
+        r.touch(TouchType.CANCEL, 230); r.drain(); r.tap(1000); r.drain(); assertEquals(1, r.button); r.touch(TouchType.DOWN, 1100); r.touch(TouchType.CANCEL, 1120); assertEquals(0, r.button)
     }
 
     @Test fun `nothing is sent or kept while disconnected`() {
         val r = Rig(); r.s.onConnected(false); r.ime("hola"); r.s.specialKey(Key.ENTER); r.s.tapModifier(Mod.CTRL); r.s.backspace(1); r.s.click(1); r.tap(0); r.s.type("x"); r.s.releaseAll()
         assertFalse(r.queue.hasWork()); assertTrue(r.rows.isEmpty()); r.s.onConnected(true); r.ime("a"); r.drain(); assertEquals("a", r.host.text)
+    }
+
+    @Test fun `backspace key`() {
+        val r = Rig(); assertFalse(r.s.backspaceKey()); assertTrue(r.s.backspaceKey(selection = true)); r.add("ab"); assertTrue(r.s.backspaceKey())
+        r.ime("ab", 0); assertFalse("caret at the start", r.s.backspaceKey()); r.drain(); assertEquals(2, r.host.downs.count { it.usage == Key.BACKSPACE })
+        r.ime("ab", 2); assertFalse(r.s.backspaceKey(Mod.CTRL)); assertEquals("", r.buf); r.drain(); assertEquals(Pos(1, 0x2A), r.host.chords.single())
+        r.s.onConnected(false); assertFalse(r.s.backspaceKey()); assertFalse(r.s.backspaceKey(selection = true))
+    }
+
+    @Test fun `a whole word with Ctrl active sends nothing`() {
+        val r = Rig(); r.s.tapModifier(Mod.CTRL); r.add("copiar"); assertFalse(r.queue.hasWork() && run { r.drain(); r.host.downs.isNotEmpty() })
+        assertEquals("", r.buf); assertEquals(LatchState.ONCE, r.s.modifier(Mod.CTRL)); r.add("c"); r.drain(); assertEquals(listOf(Pos(1, 6)), r.host.chords)
+    }
+
+    @Test fun `only shift is text`() {
+        val r = Rig(LayoutId.ES_ES); r.s.tapModifier(Mod.SHIFT); r.add("árbol"); r.s.tapModifier(Mod.SHIFT); r.add("@"); r.s.tapModifier(Mod.SHIFT); r.add("ß"); r.drain(); assertEquals("Árbol@ß", r.host.text)
+        r.s.tapModifier(Mod.SHIFT); r.add("\n"); r.drain(); assertEquals(Pos(2, 0x28), r.host.downs.last())
+        val c = Rig(); c.host.caps = true; c.s.onLeds(c.host.leds); c.s.lockModifier(Mod.SHIFT); c.add("ñandú 1€"); c.s.tapModifier(Mod.SHIFT); c.add("x"); c.drain(); assertEquals("ÑANDÚ !€x", c.host.text)
+    }
+
+    @Test fun `a held key keeps the modifiers of its first press`() {
+        val r = Rig(); r.s.tapModifier(Mod.CTRL); r.s.specialKey(Key.LEFT); r.s.specialKey(Key.LEFT, repeat = true); r.s.specialKey(Key.LEFT, repeat = true); r.drain()
+        assertEquals(List(3) { Pos(1, Key.LEFT) }, r.host.chords); val n = r.resets; r.s.tapModifier(Mod.CTRL); r.s.tapModifier(Mod.CTRL)
+        r.s.specialKey(Key.TAB); assertEquals("empty buffer: the keyboard is not restarted", n, r.resets)
+    }
+
+    @Test fun `modifier right after a tap lets go of the button first`() {
+        for (lock in listOf(false, true)) { val r = Rig(); r.tap(0); if (lock) r.s.lockModifier(Mod.CTRL) else r.s.tapModifier(Mod.CTRL); r.s.specialKey(Key.TAB); r.drain()
+            val up = r.rows.indexOfLast { it.id == 2 }; assertEquals(0, r.rows[up].data[0].toInt()); assertTrue(up < r.rows.indexOfFirst { it.id == 1 && it.data[0].toInt() != 0 }) }
+    }
+
+    @Test fun `release all forgets the NumLock tap and the test line turns modifiers off`() {
+        val r = Rig(LayoutId.US); r.s.onLeds(HostLeds(false, false, false)); r.add("ñ"); r.s.releaseAll(); r.add("ñ"); r.drain(); assertEquals(1, r.rows.count { it.id == 1 && it.data[2].toInt() == 0x53 })
+        val c = Rig(); c.s.lockModifier(Mod.CTRL); c.s.type("hola"); c.drain(); assertEquals("hola", c.host.text); assertEquals(LatchState.OFF, c.s.modifier(Mod.CTRL)); c.host.assertIdle()
     }
 
     @Test fun `test line arrives in every layout`() {
