@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="xbox_name">Xbox test</string>
+    <string name="xbox_show">Show controller</string>
+    <string name="xbox_copy">Copy report</string>
+    <string name="xbox_copied">Report copied</string>
+    <string name="xbox_back">Go back again to see the list</string>
+    <string name="xbox_seconds">%1$s\u00A0s</string>
+    <string name="check_le">This phone can offer Bluetooth LE</string>
+    <string name="check_hid">Controller service added</string>
+    <string name="check_info">Device information added</string>
+    <string name="check_battery">Battery service added</string>
+    <string name="check_advertising">Visible to the laptop</string>
+    <string name="check_laptop">Laptop connected</string>
+    <string name="check_paired">Paired</string>
+    <string name="check_pnp">Xbox identity read (PnP ID)</string>
+    <string name="check_map">Report map read</string>
+    <string name="check_subscribed">Laptop subscribed to the inputs</string>
+    <string name="check_rumble">Vibration received</string>
+    <string name="stat_reports">Reports sent: %1$d · failed: %2$d</string>
+    <string name="stat_rate">Most reports in one second: %1$d</string>
+    <string name="stat_time">Time until Android took a report: %1$s ms on average, %2$d ms at worst</string>
+    <string name="stat_late">Late answers: %1$d</string>
+    <string name="detail_no_name">without the name, it does not fit</string>
+    <string name="detail_code">code %1$s</string>
+    <string name="detail_refused">refused</string>
+    <string name="xbox_show_wait">Available when the laptop is ready</string>
+    <string name="xbox_not_receiving">The laptop is not receiving</string>
+    <string name="xbox_keep_link">Keep link</string>
+    <string name="xbox_keep_link_hint">Leave it off. Turn it on only if the first try does not work.</string>
+    <string name="detail_map">%1$d bytes from %2$d, %3$s</string>
+    <string name="detail_mtu_unknown">MTU unknown</string>
+    <string name="detail_gone">disconnected</string>
+    <string name="steps">1. Close the real app. In Windows, remove this phone. In the phone\'s Bluetooth settings, forget the laptop.\n\n2. Leave the phone\'s Bluetooth settings and stay in this app. In Windows: Add device &gt; Bluetooth, choose this phone and accept the code on both. If Windows says it is paired but \"Laptop connected\" stays pending for 30 seconds, remove the phone in Windows and try again, up to twice.\n\n3. In Device Manager, look for \"Bluetooth LE XINPUT compatible input device\". In Steam &gt; Settings &gt; Controller, see whether it appears as an Xbox controller.\n\n4. Tap Show controller and test every control in Steam. Circle a stick quickly for 10 seconds and let go: the laptop must stop at once. Then play for 10 minutes.\n\n5. Leave this app and return. Then turn the laptop\'s Bluetooth off and on. Does it reconnect by itself?\n\n6. Open the real app. Do keyboard and mouse still connect?\n\n7. Tap Copy report and send it with your answers.</string>
+</resources>

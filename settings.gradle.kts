@@ -34,10 +34,10 @@ dependencyResolutionManagement {
 rootProject.name = "phone-control"
 include(":core")
 
-// :core builds and tests without the Android SDK. :app joins only when an SDK is configured.
+// :core builds and tests without the Android SDK. The apps join only when an SDK is configured.
 val hasAndroidSdk = System.getenv("ANDROID_HOME") != null ||
     System.getenv("ANDROID_SDK_ROOT") != null ||
     file("local.properties").exists()
 if (!file("app").exists()) Unit
-else if (hasAndroidSdk) include(":app")
+else if (hasAndroidSdk) include(":app", ":xboxtest")
 else logger.lifecycle("No Android SDK found: building :core only.")

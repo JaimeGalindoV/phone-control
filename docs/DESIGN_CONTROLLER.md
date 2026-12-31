@@ -2,6 +2,8 @@
 
 Status: **v1.2 approved by QA on 2026-12-31** (`docs/reviews/DESIGN_CONTROLLER_v1.2_QA.md`). Section 11 records how the findings on v1 were resolved. Adds a second mode to the app of `DESIGN.md` v2.1, which stays valid except for the changes listed in section 9. References such as "D 2.5" are to that document. **[device]** = can only be proven on real hardware.
 
+> **Update, 2026-12-31:** Jaime's test showed that Steam does not take this controller's inputs, and Jaime now accepts a program on the laptop, so decision 1.3 no longer holds. Section 2 is right only for the classic Bluetooth API this design uses. The way to a native Xbox identity is in `DESIGN_XBOX_TEST.md`, approved by QA for building a test app. Nothing else in v1.2 changes.
+
 ## 1. Decisions
 
 1. **One app, two modes**: Keyboard (what exists today) and Controller. Not a second app: Android lets only one app at a time act as a Bluetooth input device (the BUSY case of D 3), and the laptop sees one phone with one pairing. A second app would compete for both, and the pairing made for one would lack the other's functions.

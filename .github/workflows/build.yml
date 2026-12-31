@@ -20,8 +20,12 @@ jobs:
         with:
           path: ~/.android/debug.keystore
           key: debug-keystore
-      - run: ./gradlew :core:test :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
+      - run: ./gradlew :core:test :app:testDebugUnitTest :app:lintDebug :app:assembleDebug :xboxtest:testDebugUnitTest :xboxtest:lintDebug :xboxtest:assembleDebug
       - uses: actions/upload-artifact@v4
         with:
           name: bt-keyboard-trackpad-apk
           path: app/build/outputs/apk/debug/app-debug.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: xbox-test-apk
+          path: xboxtest/build/outputs/apk/debug/xboxtest-debug.apk

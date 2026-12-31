@@ -40,8 +40,12 @@ data class PadState(
 /**
  * Sends the controller's state (DESIGN_CONTROLLER.md 3.3). Sticks: only the newest value counts. Buttons, triggers and
  * hat: every change goes out and lasts long enough for a game to see it. Not thread-safe: use it from one thread only.
+ * [format] turns a state into the bytes of the report.
  */
-class PadScheduler {
+class PadScheduler(private val format: (PadState) -> ByteArray = PadState::toReport) {
+    /** The report with nothing pressed. */
+    private val neutral = format(PadState())
+
     /** One button, trigger or the hat (0 = released). Its changes wait here without delaying anything else. */
     private class Digital {
         val waiting = ArrayDeque<Int>()
@@ -82,8 +86,8 @@ class PadScheduler {
     private var sticks = PadState()
 
     /** The last report handed out, and the last one that arrived. */
-    private var last = NEUTRAL
-    private var arrived = NEUTRAL
+    private var last = neutral
+    private var arrived = neutral
     private var repeatAt: Long? = null
 
     private var failing = false
@@ -125,7 +129,7 @@ class PadScheduler {
     private fun current(): ByteArray {
         var bits = 0
         buttons.forEachIndexed { i, d -> bits = bits or (d.out shl i) }
-        return sticks.copy(lt = lt.out != 0, rt = rt.out != 0, hat = hat.out, buttons = bits).toReport()
+        return sticks.copy(lt = lt.out != 0, rt = rt.out != 0, hat = hat.out, buttons = bits).let(format)
     }
 
     private fun hand(report: ByteArray): OutReport {
@@ -163,10 +167,10 @@ class PadScheduler {
         digitals.forEach { it.release() }
         sticks = PadState()
         repeatAt = null
-        repeatRelease = !arrived.contentEquals(NEUTRAL)
+        repeatRelease = !arrived.contentEquals(neutral)
         releaseArrived = false
         sentAt = null
-        return hand(NEUTRAL)
+        return hand(neutral)
     }
 
     /** Forgets everything without sending. */
@@ -176,8 +180,8 @@ class PadScheduler {
             it.since = LONG_AGO
         }
         sticks = PadState()
-        last = NEUTRAL
-        arrived = NEUTRAL
+        last = neutral
+        arrived = neutral
         repeatAt = null
         failing = false
         failingSince = null
@@ -189,8 +193,9 @@ class PadScheduler {
 
     fun lastReport(): ByteArray = last.copyOf()
 
+    fun isNeutral(report: ByteArray) = report.contentEquals(neutral)
+
     private companion object {
-        val NEUTRAL = PadState().toReport()
         const val LONG_AGO = Long.MIN_VALUE / 2
         const val PRESSED_MS = 32L
         const val RELEASED_MS = 16L

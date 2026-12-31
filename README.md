@@ -4,6 +4,7 @@ Convierte un teléfono Android (9 o superior) en teclado y trackpad Bluetooth de
 
 - Diseño: [docs/DESIGN.md](docs/DESIGN.md)
 - Diseño del modo control: [docs/DESIGN_CONTROLLER.md](docs/DESIGN_CONTROLLER.md)
+- App de prueba Xbox: [docs/DESIGN_XBOX_TEST.md](docs/DESIGN_XBOX_TEST.md)
 - Plan de pruebas: [docs/TEST_PLAN.md](docs/TEST_PLAN.md)
 
 ## Instalar
@@ -25,5 +26,7 @@ Windows ve un control genérico, no uno de Xbox. En Steam funciona con Steam Inp
 Con JDK 17 o superior y el SDK de Android:
 
     ./gradlew :core:test :app:testDebugUnitTest :app:assembleDebug
+
+`:xboxtest` es una app aparte y temporal: comprueba si Windows acepta el teléfono como control de Xbox por Bluetooth LE. No cambia la app principal.
 
 `:core` es Kotlin puro. Sin el SDK de Android, Gradle compila y prueba solo ese módulo.

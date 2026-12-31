@@ -2,16 +2,30 @@ package com.btkeytrackpad.core
 
 import org.junit.Assert.*
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.junit.runners.Parameterized
 import kotlin.random.Random
 
-/** C-2, C-3 and C-4. */
-class PadSchedulerTest {
+/** C-2, C-3 and C-4; X-12 with the Xbox format. */
+@RunWith(Parameterized::class)
+class PadSchedulerTest(private val name: String, private val format: (PadState) -> ByteArray) {
+    companion object {
+        @JvmStatic @Parameterized.Parameters(name = "{0}")
+        fun formats() = listOf<Array<Any>>(arrayOf("own", { s: PadState -> s.toReport() }), arrayOf("xbox", { s: PadState -> XboxReport.of(s) }))
+        private val XBOX_BITS = listOf(0, 1, 3, 4, 6, 7, 10, 11, 13, 14, 12)
+    }
+
+    private fun pressed(r: ByteArray, b: Int): Boolean {
+        val bit = if (name == "xbox") XBOX_BITS[b] else b
+        return (r[(if (name == "xbox") 13 else 11) + bit / 8].toInt() shr bit % 8) and 1 != 0
+    }
+
     private fun bit(vararg b: PadButton) = b.fold(0) { s, it -> s or (1 shl it.ordinal) }
     private val a = PadState(buttons = bit(PadButton.A))
     private val none = PadState()
 
     /** A laptop that gets a tick every 8 ms and keeps what arrives. */
-    private class Rig(val s: PadScheduler = PadScheduler()) {
+    private inner class Rig(val s: PadScheduler = PadScheduler(format)) {
         var now = 1_000L
         val got = ArrayList<Pair<Long, ByteArray>>()
         var ok = true
@@ -28,10 +42,10 @@ class PadSchedulerTest {
             outcomes += s.onSendResult(ok)
         }
         fun run(from: Long, to: Long, each: (Long) -> Unit = {}) { for (t in from..to step 8) { each(t); at(t) } }
-        fun seen(p: PadState) = got.any { it.second.contentEquals(p.toReport()) }
+        fun seen(p: PadState) = got.any { it.second.contentEquals(format(p)) }
     }
 
-    private fun same(p: PadState, r: ByteArray?) = assertArrayEquals(p.toReport(), r)
+    private fun same(p: PadState, r: ByteArray?) = assertArrayEquals(format(p), r)
 
     @Test fun `every field is in its place`() {
         assertArrayEquals(ByteArray(13), none.toReport())
@@ -68,7 +82,7 @@ class PadSchedulerTest {
             r.s.submit(stick)
         }
         assertEquals((0..64 step 8).map { it + 1 }, r.got.map { it.second[0].toInt() })
-        assertEquals(listOf(1, 1, 1, 1, 0, 0, 0, 0, 0), r.got.map { it.second[11].toInt() })
+        assertEquals(List(9) { it < 4 }, r.got.map { pressed(it.second, 0) })
     }
 
     @Test fun `the time counts from the first report that arrives`() {
@@ -121,7 +135,7 @@ class PadSchedulerTest {
         assertTrue(r.outcomes.all { it == SendOutcome.NONE })
         r.at(4_100); assertEquals(SendOutcome.STALLED, r.outcomes.last())
         r.at(4_108); r.at(9_000); assertEquals(1, r.outcomes.count { it != SendOutcome.NONE })
-        r.s.clear(); assertFalse(r.s.hasWork()); assertNull(r.at(9_008)); assertArrayEquals(ByteArray(13), r.s.lastReport())
+        r.s.clear(); assertFalse(r.s.hasWork()); assertNull(r.at(9_008)); assertArrayEquals(format(none), r.s.lastReport())
     }
 
     @Test fun `releasing sends neutral until it arrives`() {
@@ -129,7 +143,7 @@ class PadSchedulerTest {
         repeat(3) { r.s.submit(PadState(lx = 7, lt = true, hat = 3, buttons = a.buttons)); r.s.submit(none) }
         r.at(0); r.ok = false
         same(none, r.s.releaseAll().also { r.send(it) }.data)
-        same(none, r.at(8)); r.ok = true; same(none, r.at(16)); assertArrayEquals(ByteArray(13), r.s.lastReport())
+        same(none, r.at(8)); r.ok = true; same(none, r.at(16)); assertArrayEquals(format(none), r.s.lastReport())
         r.run(24, 400); assertEquals("once more", 3, r.got.size); same(none, r.got.last().second); assertFalse(r.s.hasWork())
         // Long after a tick, a failed release does not count as 2 s of failures.
         r.ok = false; r.now = 90_000; r.send(r.s.releaseAll()); r.at(95_000); assertTrue(r.outcomes.all { it == SendOutcome.NONE })
@@ -161,7 +175,7 @@ class PadSchedulerTest {
         same(want, r.got.last().second)
         for (b in 0..10) {
             val changes = ArrayList<Pair<Long, Boolean>>(); var down = false
-            for ((at, d) in r.got) { val now = (d[11 + b / 8].toInt() shr b % 8) and 1 != 0; if (now != down) { changes += at to now; down = now } }
+            for ((at, d) in r.got) { val now = pressed(d, b); if (now != down) { changes += at to now; down = now } }
             assertEquals("seed $seed button $b", presses[b], changes.count { it.second })
             changes.zipWithNext().forEach { (x, y) -> assertTrue("seed $seed", y.first - x.first >= if (x.second) 32 else 16) }
         }
