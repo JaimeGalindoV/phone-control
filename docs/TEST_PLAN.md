@@ -1,0 +1,256 @@
+# BT Keyboard + Trackpad: plan de pruebas, v2
+
+Fecha: 2026-12-31. Base: `docs/DESIGN.md` v2.1, **aprobado por QA**, criterios AC-1 a AC-26 (sección 10). La versión anterior del plan está en `docs/archive/TEST_PLAN_v1.md`. Ninguna prueba de este plan se ha ejecutado todavía. Desarrollo informa de 106 pruebas JVM propias que pasan sobre `:core`, escritas antes de aprobar este diseño; QA no las ha revisado.
+
+## 1. Dónde se prueba cada criterio
+
+Niveles:
+- **JVM**: pruebas JUnit 4 en `:core`. No necesitan el SDK de Android.
+- **BUILD**: necesita compilar `:app`. Incluye revisar el manifiesto y los recursos, y abrir la app en un emulador o en cualquier teléfono, sin laptop.
+- **DEVICE**: solo con el teléfono y la laptop reales de Jaime.
+
+| AC | JVM | BUILD | DEVICE | Pruebas |
+|---|---|---|---|---|
+| AC-1 Descriptor | ✔ | | Windows lo acepta | J-HID, D-01 |
+| AC-2 Tablas | ✔ | | | J-LAY |
+| AC-3 ASCII | ✔ | | | J-LAY |
+| AC-4 Español y símbolos | ✔ | | D-05 | J-TXT |
+| AC-5 Caps Lock | ✔ | | D-07 | J-TXT |
+| AC-6 Códigos Alt | ✔ | | D-06 | J-ALT |
+| AC-7 Texto omitido | ✔ | | | J-MIR |
+| AC-8 TextMirror | ✔ | | D-05 | J-MIR |
+| AC-9 Backspace | ✔ | B-KEY | D-08 | J-SES |
+| AC-10 Gestos | ✔ | | D-10 | J-GES, J-SES |
+| AC-11 Sin saltos | ✔ | | D-10 | J-GES |
+| AC-12 Aceleración | ✔ | | D-10 | J-ACC |
+| AC-13 Scheduler | ✔ | | | J-SCH |
+| AC-14 `releaseAll` | ✔ | B-LIFE | D-09 | J-SCH, J-SES |
+| AC-15 Reducer | ✔ | | D-04 | J-CON |
+| AC-16 Primer enlace | | | ✔ | D-02 |
+| AC-17 Reapertura | | | ✔ | D-03 |
+| AC-18 Texto en Windows | | | ✔ | D-05 |
+| AC-19 Trackpad en Windows | | | ✔ | D-10 |
+| AC-20 Sin solapes | | ✔ | D-11 | B-UI |
+| AC-21 Modificadores | ✔ | B-KEY | D-12 | J-LAT, J-SES |
+| AC-22 Textos y controles | | ✔ | | B-RES |
+| AC-23 Manifiesto y logs | | ✔ | | B-MAN |
+| AC-24 Pantallas de error | transiciones | ✔ | D-04 | J-CON, B-ERR |
+| AC-25 Envíos fallidos | ✔ | | | J-SCH, J-CON |
+| AC-26 Pantalla encendida y Change laptop | ✔ | | D-02, D-04 | J-CON |
+
+Resumen: 18 criterios tienen pruebas JVM completas de su lógica (AC-1 a AC-15, AC-21, AC-25 y AC-26); varios se confirman además en los dispositivos. AC-24 se reparte entre niveles. AC-20, AC-22 y AC-23 necesitan el build. AC-16 a AC-19 solo se pueden aprobar con el teléfono y la laptop.
+
+**Nivel BUILD:** `dl.google.com`, necesario para compilar `:app`, ya responde desde el entorno en la nube (comprobado el 2026-12-31). Todavía no se ha compilado la app ahí.
+
+## 2. Qué ya se verificó en la especificación
+
+Con un script sobre el texto de `DESIGN.md`:
+- El descriptor de 2.2 tiene 134 bytes, las colecciones cierran bien y los reportes miden 8 y 5 bytes de entrada y 1 de salida.
+- En 4.2 ningún carácter está asignado dos veces en un mismo layout. `q`/`e` aparecen en la tabla y en la regla 3, con el mismo usage.
+- Todo el ASCII imprimible está cubierto en los tres layouts. El único que falta en una tabla es `~` en ES_ES, que usa Alt a propósito.
+- Los 27 códigos CP1252 80-9F de 4.4 son correctos.
+
+No verificado: que las tablas coincidan con los layouts reales de Windows. Lo prueba D-05.
+
+## 3. Estado de los hallazgos
+
+- G-01 a G-18, sobre la v1: resueltos. La sección 11 de `DESIGN.md` dice cómo. El texto original está en `docs/archive/TEST_PLAN_v1.md`.
+- Los 11 puntos sobre la v2 (`docs/reviews/DESIGN_v2_QA.md`): resueltos en la v2.1.
+- Quedan cuatro aclaraciones de redacción que no bloquean (`docs/reviews/DESIGN_v2.1_QA.md`). Este plan ya usa la lectura indicada ahí.
+
+## 4. Pruebas JVM (`:core`)
+
+Reglas: una clase de prueba por archivo, tablas de casos con datos escritos a mano y no copiados del código. Las aleatorias usan semilla fija e imprimen la semilla al fallar.
+
+### J-HID (AC-1)
+1. `HidDescriptor.BYTES` igual a los 134 bytes de 2.2.
+2. Un parser de la prueba confirma colecciones balanceadas, Report IDs 1 y 2, y tamaños 8/5/1 bytes.
+3. `Reports.keyboard`: byte 1 en cero, tecla en `k1`, resto en cero. `Reports.mouse`: orden de bytes, negativos en complemento a dos, límite en ±127 (casos 127, 128, -127, -128).
+4. `HostLeds.parse`: vacío → null; `[02]` → Caps; `[01]` → NumLock; `[01 02]` → Caps; bits 3-7 ignorados.
+
+### J-LAY (AC-2, AC-3)
+1. Cada celda de 4.2: carácter → usage, modificador y tecla muerta. Son 42 entradas en US, 52 en ES_LATAM y 56 en ES_ES.
+2. a-z y A-Z en los tres layouts, con `letter=true`.
+3. Ninguna pulsación produce dos caracteres distintos, y ningún carácter tiene dos pulsaciones.
+4. U+0020 a U+007E tienen pulsaciones o código Alt en los tres.
+5. `forLocale`: es-ES → ES_ES; es-MX, es-US y es sin país → ES_LATAM; en-US, pt-BR y vacío → US.
+6. `Cp1252.byteOf`: los 27 de 80-9F, A0-FF completos, y null para 81, 8D, 8F, 90, 9D, controles y emoji.
+
+### J-TXT (AC-4, AC-5)
+Resultados esperados (S = Shift, G = AltGr, `Alt n` = código Alt):
+
+| Carácter | US | ES_LATAM | ES_ES |
+|---|---|---|---|
+| á / Á | Alt 0225 / 0193 | 2F, 04 / 2F, S+04 | 34, 04 / 34, S+04 |
+| é / É | Alt 0233 / 0201 | 2F, 08 / 2F, S+08 | 34, 08 / 34, S+08 |
+| í / Í | Alt 0237 / 0205 | 2F, 0C / 2F, S+0C | 34, 0C / 34, S+0C |
+| ó / Ó | Alt 0243 / 0211 | 2F, 12 / 2F, S+12 | 34, 12 / 34, S+12 |
+| ú / Ú | Alt 0250 / 0218 | 2F, 18 / 2F, S+18 | 34, 18 / 34, S+18 |
+| ü / Ü | Alt 0252 / 0220 | S+2F, 18 / S+2F, S+18 | S+34, 18 / S+34, S+18 |
+| ñ / Ñ | Alt 0241 / 0209 | 33 / S+33 | 33 / S+33 |
+| ¿ | Alt 0191 | 2E | S+2E |
+| ¡ | Alt 0161 | S+2E | 2E |
+| @ | S+1F | G+14 | G+1F |
+| # | S+20 | S+20 | G+20 |
+| € | Alt 0128 | Alt 0128 | G+08 |
+
+1. La tabla completa, expandida a frames.
+2. Las 40 combinaciones de tecla muerta y vocal de 4.3 en los dos layouts en español, y cada acento solo seguido de espacio (2C).
+3. ý, ÿ, ã, õ por Alt en los tres.
+4. Caps activo: invierte a-z, ñ, ç y la vocal tras tecla muerta. No cambia dígitos, símbolos, teclas muertas, AltGr ni códigos Alt. Caps desconocido equivale a apagado.
+5. `\n` → 28, `\t` → 2B, espacio y U+00A0 → 2C, `\r` → nada.
+6. `chord`: `c`+Ctrl → `(01,06)` y suelta; `@`+Ctrl en ES_LATAM suma AltGr; `á` → null en los tres.
+7. `key(usage, mods, count)` da `count` pares de presionar y soltar.
+8. `shifted`: `á` → `Á`, `ñ` → `Ñ`, `1` → `!`, ÿ → Ÿ en los tres layouts; `ß`, `µ`, `´` y un carácter con AltGr quedan igual. Con Caps activo, la letra llega en mayúscula.
+9. `a` + U+0301: escribe `a` y reporta U+0301 como omitido.
+
+### J-ALT (AC-6)
+1. ñ en US: `(04,0) (04,62)(04,0) (04,5A)(04,0) (04,5C)(04,0) (04,59)(04,0) (0,0)`.
+2. NumLock apagado y conocido: un toque de 53 antes del primer código; `ññ` lo toca una sola vez.
+3. NumLock encendido o desconocido: ningún toque.
+4. Un nuevo reporte de LED "apagado" permite otro toque. `onLeds(null)` vuelve a desconocido.
+5. `forgetNumLock()` vuelve al último LED recibido: si estaba apagado, el siguiente código toca NumLock otra vez.
+
+### J-MIR (AC-7, AC-8, parte de AC-9)
+Un simulador de campo de texto aplica las operaciones y se compara con el texto escribible y el cursor del buffer.
+1. Escribir letra por letra, corregir palabra, sustituir en medio, borrar todo, y mover el cursor sin cambiar texto.
+2. Emoji antes, en medio y después del cambio; emoji que comparten el primer surrogate (😀 → 😁). Nunca se parte un par.
+3. Letras repetidas (`aaa` → `aa`) con el cursor en cada posición. U+00A0 se compara como espacio y `\r` cuenta 0.
+4. Cambios de solo caracteres omitidos → ninguna operación, y nunca una operación con conteo cero.
+5. 10 000 secuencias aleatorias de 50 ediciones con letras, acentos, CP1252, emoji y saltos de línea.
+6. `reset()` no emite nada, y la siguiente edición parte de vacío.
+7. Omitidos: `TextTranslator.text` los reporta y su conteo coincide con `Typable.isTypable`.
+8. Backspace repetido: n veces → n pares de frames.
+
+### J-GES (AC-10, AC-11)
+Cada umbral se prueba justo debajo, en el valor y justo encima.
+
+| Umbral | Valores |
+|---|---|
+| TAP_MAX | 199, 200, 201 ms |
+| TAP_SLOP | 5.9, 6.0, 6.1 dp |
+| LATE_SLOP, a los 250 ms | 1.4, 1.5, 1.6 dp |
+| DRAG_WINDOW | 179, 180, 181 ms |
+| TWO_TAP_MAX | 299, 300, 301 ms |
+| TWO_SLOP | 7.9, 8.0, 8.1 dp |
+| V_NOTCH / H_NOTCH | 19.9, 20.0, 20.1 / 29.9, 30.0, 30.1 dp |
+| Eje de scroll | \|dx\| = 1.5·\|dy\| exacto → vertical; algo más → horizontal |
+
+1. Clic, doble clic, triple clic, arrastre, y segundo toque largo sin mover, con la secuencia exacta de botones.
+2. Clic derecho: sin botón izquierdo; no ocurre si el primer dedo ya se movía ni si hubo un tercer dedo.
+3. Segundo dedo en la ventana de arrastre: suelta el izquierdo antes que nada. Durante un arrastre: suelta y no hay clic derecho.
+4. Scroll natural y normal en los cuatro sentidos, con fracciones acumuladas y eje fijo.
+5. 2 → 1 dedos, con cada dedo levantado primero: cero acciones hasta soltar todo. Si vuelve el segundo, línea base nueva, mismo eje y fracción pendiente; si el eje no estaba fijado, vuelve a aplicarse TWO_SLOP. Ya no puede ser clic derecho.
+6. 3 o más dedos: nada hasta soltar todo.
+7. CANCEL desde cada estado: ningún botón queda presionado y `deadline()` es null.
+8. `onTouch` con un deadline vencido y sin `onTimeout` previo da el mismo resultado que con él.
+9. Aleatoria: cada `ButtonDown` termina con su `ButtonUp`, y ningún `Move` supera el desplazamiento real de ese evento.
+10. El evento que cruza un slop no emite nada, al mover, arrastrar y hacer scroll. Un dedo a 4 dp a los 200 ms empieza a mover en el primer evento posterior.
+11. `endTapWindow()` suelta el botón solo si esperaba la ventana de arrastre; con el segundo dedo apoyado no hace nada. Tras `reset()`, el resto del toque se ignora.
+
+### J-ACC (AC-12)
+1. v ≤ 0.05 → 1.2; v ≥ 1.0 → 3.2; punto medio v = 0.525 → 2.2.
+2. Suavizado: la primera muestra fija v y la segunda promedia. dt 0 → 1 ms; dt 500 → 50 ms.
+3. 100 movimientos de 0.1 dp a velocidad lenta suman 12 cuentas (±1). El resto se borra con `reset()`.
+4. El signo se conserva en las cuatro direcciones, y un eje en cero sigue en cero.
+5. Las cinco sensibilidades escalan de forma lineal.
+
+### J-SCH (AC-13, parte de AC-14)
+1. Movimientos de 127, 128, 300, -300 y (500, -3): la suma es exacta y ningún reporte pasa de ±127. Lo mismo con scroll.
+2. Un tick da como máximo un reporte de teclado y uno de mouse.
+3. Dos letras iguales seguidas conservan la liberación intermedia.
+4. "Texto, clic, texto" sale en ese orden. Mover, presionar, mover, soltar conserva el orden.
+5. Presionar y soltar juntos quedan separados por al menos 24 ms según `nowMs` (23 y 24), también tras una pausa sin ticks. Si el botón se reintentó, cuenta desde la última entrega.
+6. La repetición sale a los 32 ms y una sola vez; si llega una tecla antes, el plazo se reinicia; incluye los modificadores fijados.
+7. Sin trabajo, `hasWork()` es falso y `tick` no da nada.
+8. `releaseAll` a mitad de una letra, un código Alt, un arrastre y un modificador fijado: dos reportes en cero y cola vacía. `releaseMouse` no toca el teclado. `clear` no emite nada.
+9. `setHeldModifiers`: teclas anteriores con los modificadores viejos y posteriores con los nuevos; precede a un clic posterior; repetir el mismo valor no agrega nada.
+10. Envío fallido: el mismo reporte en los 3 ticks siguientes y nada más de ese ID. Éxito en el tercero → `NONE` y la cuenta vuelve a cero. Fallo en el tercero → `GIVE_UP`.
+11. Reporte en cero fallido: sale en cada tick, y teclas, modificadores, movimientos, scroll y botones se descartan. Éxito → `RECOVERED` una vez, solo cuando ya no queda ninguno de los dos IDs. A 1999 ms sigue; a 2000 ms → `STALLED` una vez. Nunca `GIVE_UP`. `clear()` lo termina.
+12. Aleatoria: al vaciar la cola, el último reporte de cada ID es cero, o solo los modificadores fijados.
+
+### J-SES (`InputSession`: AC-9, AC-14, AC-21, parte de AC-10)
+Con `InputSink` e `InputUi` falsos que registran las llamadas.
+1. `backspaceKey`: buffer vacío o cursor al inicio → envía Backspace y da false; texto antes del cursor o selección → true sin enviar nada; con modificador → atajo y Reset; sin conexión → false y nada enviado.
+2. `backspace(n)`: 1, 32 y 33 (envía 32). Backspace mantenido con buffer vacío envía uno por repetición.
+3. Reset, un caso por cada causa de la sección 5. Con el buffer ya vacío no pide `resetBuffer`; una flecha mantenida no reinicia el teclado.
+4. Ctrl, Alt o Win con un carácter: atajo. Con una palabra: nada enviado, modificadores intactos y Reset. Carácter sin pulsación única: aviso y se consume el de un uso.
+5. Solo Shift, de un uso y fijado: `á` → `Á`, palabra completa, `1`, Enter. Fijado: `heldModifiers(0)` antes del texto y restaurado después.
+6. Ctrl+C, Alt+Tab, Win solo, Ctrl+Backspace y Shift+Enter. Una tecla repetida conserva los modificadores de la primera pulsación.
+7. Tecla, `tapModifier` y `lockModifier` dentro de los 180 ms tras un tap: el botón se suelta primero.
+8. `releaseAll()`: espejo, modificadores, gesto, resto del puntero y NumLock olvidados, y la pantalla avisada.
+9. Sin conexión: nada se envía ni se guarda para después.
+10. `type()` con un modificador activo: lo apaga, escribe y hace Reset.
+
+### J-LAT (parte de AC-21)
+1. OFF → ONCE → OFF; pulsación larga → LOCKED; toque → OFF.
+2. Win dos veces → `tap` da true y queda OFF. Los demás dan false.
+3. `consumeOnce` quita ONCE y conserva LOCKED. `active()` une ambos y `locked()` solo los fijados.
+
+### J-CON (AC-15, AC-25, AC-26, transiciones de AC-24)
+Se comprueban fase, efectos y temporizadores. Una prueba por cada salida de cada fila de 3.4, y además:
+1. Primer enlace con Bluetooth encendido y apagado; el permiso y la visibilidad se piden una sola vez.
+2. Registro y visibilidad en ambos órdenes. Diálogo rechazado desde cada fase. Resultado concedido después de `Stopped` y `Started`: el enlace continúa.
+3. Registro fallido: esperas de 300, 800 y 2000 ms, y BUSY al fallar el cuarto intento. `Register` desde `proceed` arranca PROXY_TIMEOUT; reintentos y desregistro inesperado, REGISTER_TIMEOUT. Proxy: 5 s → UNSUPPORTED. Un registro posterior vuelve a tener los tres reintentos.
+4. Conexión: tres fallos por cada causa (rechazo, desconexión, 8 s), con esperas de 1 y 3 s → UNREACHABLE, y luego cada 10 s.
+5. Bluetooth apagado desde cada fase, con y sin laptop recordada, y con `pairingWanted`.
+6. `Unbonded` de la laptop recordada → SETUP con aviso y nombre; de otro dispositivo → sin cambios.
+7. `HostConnected` desde cada fase registrada; se comprueban todos los campos que deja. Un equipo no permitido, también estando CONNECTED, recibe `Disconnect` y no cambia nada. `HostDisconnected` de otra dirección se ignora; el de la laptop conectada siempre lleva a CONNECTING.
+8. Permiso denegado, bloqueado, y revocado a mitad de sesión.
+9. `RetryTapped` en sus cinco fases. Change laptop y Pair again. BUSY y UNSUPPORTED: cada evento que las abandona y, para los demás, que la fase no cambia; Retry con Bluetooth apagado → BT_OFF.
+10. Un temporizador viejo que llega tarde no cambia nada. `Stopped` cancela todos.
+11. Aleatoria: ninguna secuencia de eventos lanza una excepción, CONNECTED siempre tiene `target`, y `pairingWanted` nunca coincide con `remembered` ni `target`.
+12. Segundo enlace en la misma sesión tras cada final posible del primero: siempre vuelve a pedir visibilidad.
+13. `Bonded`: 3 s de gracia, `HostDisconnected` ignorado en ese lapso, y DISCOVERABLE cancelado.
+14. Tras Change laptop, la anterior nunca llega a CONNECTED por sí sola: recibe `Disconnect`. Tampoco después de `Stopped` y `Started`, donde ni siquiera se emite `Register` hasta un toque.
+15. `SendStalled` en CONNECTED: `Disconnect`, CONNECTING y reintento a 1 s; el `HostDisconnected` resultante no cuenta. En otras fases se ignora.
+16. Desregistro inesperado con y sin objetivo.
+17. `keepScreenOn` en cada fase, y en STARTING con y sin `pairingWanted`.
+
+## 5. Pruebas con el build de Android, sin laptop
+
+| ID | Qué se comprueba | AC |
+|---|---|---|
+| B-MAN | El manifiesto **fusionado** tiene solo los 4 permisos y `maxSdkVersion=30` en los dos antiguos; sin INTERNET, ubicación ni scan; `allowBackup=false`; `uses-feature`. Sin `Log` ni `println` con texto escrito. Al teclear `qa-secreto-123`, no aparece en logcat | AC-23 |
+| B-RES | Cada texto existe en `values` y `values-es`, sin textos fijos en el código ni `%1$s` perdidos. Ningún texto fuera de 3.5. Controles de al menos 48 dp y con etiqueta. TalkBack anuncia `off`, `next key`, `locked` y ofrece clic izquierdo y derecho | AC-22 |
+| B-UI | Teclado y trackpad no se solapan, en vertical y horizontal, con navegación por gestos y por botones, en API 28, 30 y 35. El teclado se oculta y vuelve con un toque. Con menos de 96 dp se oculta primero la barra y luego la fila, y el botón de teclado sigue accesible. Girar no recrea la Activity | AC-20 |
+| B-KEY | Adaptador de `:app` hacia `InputSession`: letra, autocorrección, deslizar, borrar con buffer vacío, con el cursor al inicio y con selección, Enter, teclado físico, Exact typing, llamadas dentro de un batch. Repetición a los 400/50 ms | AC-9, AC-21 |
+| B-LIFE | `onPause`, pérdida de foco y menú abierto llaman a `releaseAll`. Al salir y volver rápido, un aviso del registro anterior no altera el nuevo. Un diálogo del sistema no desregistra la app; salir de ella sí | AC-14 |
+| B-ERR | UNSUPPORTED, BUSY, BT_OFF, permiso denegado y UNREACHABLE, forzadas con un estado falso: texto correcto y botón que emite su evento | AC-24 |
+| B-PREF | Tras cerrar y abrir se conservan layout, velocidad, desplazamiento natural, Exact typing y aviso visto. Ningún archivo guarda texto escrito | sin AC |
+
+## 6. Pruebas con el teléfono y la laptop
+
+**Antes de empezar**, anotar: modelo y versión de Android, versión de Windows, app de teclado, layout elegido en Windows, y si el teléfono ya estaba enlazado con la laptop. Si lo estaba, quitarlo primero.
+
+Orden recomendado. Si D-01 o D-02 falla, no tiene sentido seguir.
+
+| ID | Pasos | Se aprueba si | AC |
+|---|---|---|---|
+| D-01 | Abrir la app y tocar "Conectar mi laptop" | No aparece "Este teléfono no permite…". Es la prueba decisiva: hay teléfonos que no ofrecen esta función | riesgo base |
+| D-02 | Primer enlace desde cero, siguiendo solo las instrucciones de la pantalla. Repetir con Bluetooth apagado y dejando pasar 2 minutos en la laptop. Después, quitar el teléfono solo en Windows y volver a enlazar | Un toque y dos diálogos como máximo antes de los pasos en Windows. El teclado se abre solo. La pantalla no se apaga. Windows muestra el teléfono como dispositivo de entrada | AC-16, AC-26 |
+| D-03 | Cerrar la app y abrirla con la laptop despierta, 5 veces | Conecta sin tocar nada, normalmente en menos de 10 s. Anotar los tiempos | AC-17 |
+| D-04 | Apagar el Bluetooth del teléfono y el de la laptop, suspender la laptop, quitar el teléfono en Windows, negar el permiso, usar Change laptop | Cada caso muestra su pantalla y se recupera con su botón. La laptop anterior no se reconecta sola, tampoco al reabrir la app | AC-24, AC-15, AC-26 |
+| D-05 | En el Bloc de notas, con el layout correcto, enviar la línea de prueba y el párrafo de abajo, tocando y deslizando | El texto llega idéntico. Repetir por cada layout que Jaime use | AC-18 |
+| D-06 | Escribir `€ ñ ý “ ”` con layout US y NumLock encendido, apagado y recién conectado. Probar Bloc de notas, navegador y terminal | Llegan bien. Esto comprueba el punto **[device]** de 4.4 | AC-6 |
+| D-07 | Activar Caps Lock en la laptop antes y después de conectar, y escribir `añá 1.` | Llega igual que en el teléfono. Anotar si Windows informa el LED al conectar | AC-5 |
+| D-08 | Tras un clic, mantener Backspace 3 s sobre texto que ya estaba | Borra de forma continua y para al soltar | AC-9 |
+| D-09 | Salir de la app con Ctrl fijado, a mitad de un arrastre y mientras se escribe | En la laptop no queda ninguna tecla ni botón presionado | AC-14 |
+| D-10 | Mover despacio y rápido, clic, doble clic, arrastrar una ventana, seleccionar texto, clic derecho, scroll en ambos ejes | Todo responde, sin saltos ni clics accidentales en 2 minutos de uso | AC-19 |
+| D-11 | Usarla en vertical y horizontal, ocultar y mostrar el teclado | Sin solapes, y vuelve con un toque | AC-20 |
+| D-12 | Ctrl+C y Ctrl+V, Alt+Tab, Alt fijado + Tab varias veces, Win solo, Ctrl+Backspace, Shift+Enter, Shift y `á` | Cada atajo hace lo esperado | AC-21 |
+| D-13 | Escribir y mover el cursor durante 10 minutos seguidos | Sin letras perdidas o repetidas, ni retraso molesto. Es un criterio de percepción: la especificación no fija un límite | sin AC |
+
+Párrafo para D-05:
+
+> El niño pidió 3 cafés: ¿cuánto cuesta el de Ángel? ¡Qué pingüino más ágil! Escribe a ana_lopez@correo.com (50% + IVA) y revisa C:\datos\año #7.
+
+## 7. Cuándo se aprueba una versión
+
+- **`:core` listo:** todas las pruebas JVM pasan.
+- **APK lista para Jaime:** además pasan B-MAN, B-RES, B-UI, B-KEY, B-LIFE y B-ERR. Así no pierde tiempo con errores que se ven sin laptop.
+- **v1 aprobada:** AC-1 a AC-26 pasan y no quedan errores graves abiertos.
+
+Es **grave** todo lo que deje una tecla o botón presionado, escriba algo distinto de lo tecleado, impida conectar o exponga texto escrito.
+
+Cada error se reporta con: versión, prueba, pasos, resultado esperado, resultado real, y modelo o versión de Windows si aplica. Tras una corrección se repite la prueba que falló y las de su mismo grupo.

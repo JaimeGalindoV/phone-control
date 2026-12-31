@@ -81,6 +81,8 @@ class TextTranslatorTest {
         assertEquals("across calls", 0, t.text("ñ").frames.count { it.key == 0x53 })
         t.onLeds(HostLeds(false, false, false))
         assertEquals("a new LED report counts again", 1, t.text("ñ").frames.count { it.key == 0x53 })
+        t.forgetNumLock()
+        assertEquals("back to the last report, which said off", 1, t.text("ñ").frames.count { it.key == 0x53 })
         t.onLeds(null)
         assertEquals(0, t.text("ñ").frames.count { it.key == 0x53 })
     }
