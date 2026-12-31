@@ -75,6 +75,8 @@ class ControllerTest {
         if (version != null) prefs.padLaptops = mapOf(pc.address to version)
         c = Robolectric.buildActivity(MainActivity::class.java).setup(); settle()
     }
+    /** Waits for the old Bluetooth thread: what it does late would count for the next activity. */
+    private fun shut() { val thread = field<HandlerThread>(hid, "thread"); c.close(); thread.join(2_000); assertFalse(thread.isAlive) }
     private fun link(on: Boolean) { FakeHid.state(pc, if (on) BluetoothProfile.STATE_CONNECTED else BluetoothProfile.STATE_DISCONNECTED); settle() }
     private fun playing() { open(Mode.CONTROLLER); link(true); run(80); layOut(); run(80); FakeHid.reports.clear() }
     private fun bond(now: Int, before: Int) {
@@ -127,7 +129,7 @@ class ControllerTest {
             playing(); hold(); exit(); run(80); assertZeros(3)
             if (i != 1) assertZeros(1, 2) // the menu takes the focus by itself on a real phone
             if (i < 4) assertFalse("the link stays", "disconnect" in FakeHid.calls)
-            c.close(); setUp()
+            shut(); setUp()
         }
     }
 
@@ -149,11 +151,11 @@ class ControllerTest {
             assertTrue(FakeHid.reports.none { it.second == 3 })
             link(false); assertTrue("stays while the link is down", stepShown)
             link(true); tap(R.string.pad_step_done); assertFalse(stepShown); assertTrue(controllerShown); assertTrue(prefs.knowsPad(pc.address))
-            c.close(); prefs.padLaptops = emptyMap(); setUp()
+            shut(); prefs.padLaptops = emptyMap(); setUp()
         }
         open(Mode.CONTROLLER, version = null); link(true); FakeHid.calls.clear(); tap(R.string.pair_again)
         assertEquals(listOf("disconnect"), FakeHid.calls); assertNotNull(named(R.string.setup_button)); assertEquals(Mode.CONTROLLER, prefs.mode)
-        c.close(); setUp()
+        shut(); setUp()
         open(Mode.CONTROLLER, version = null); link(true); link(false); FakeHid.calls.clear(); tap(R.string.pair_again); assertEquals("while connecting", listOf("disconnect"), FakeHid.calls)
     }
 
@@ -193,6 +195,22 @@ class ControllerTest {
         link(true); tap(R.string.pad_to_keyboard); assertEquals(normal, c.get().requestedOrientation)
         prefs.padLaptops = emptyMap(); tap(R.string.mode_controller); assertTrue(stepShown); assertEquals(normal, c.get().requestedOrientation)
         tap(R.string.pair_again); assertEquals(normal, c.get().requestedOrientation)
+    }
+
+    @Test fun `coming back to a game never turns the screen`() {
+        val turned = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        playing(); c.pause().stop(); settle(); assertEquals(turned, c.get().requestedOrientation)
+        offerProfile(); c.start(); assertNotNull("starting", named(R.string.starting)); assertEquals(turned, c.get().requestedOrientation)
+        c.resume(); settle(); assertEquals("connecting", turned, c.get().requestedOrientation); link(true); assertEquals(turned, c.get().requestedOrientation); assertTrue(controllerShown)
+    }
+
+    @Test fun `a laptop that has to pair again never turns the screen`() {
+        val normal = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        for (old in listOf(null, 1)) {
+            open(Mode.CONTROLLER, version = old); assertEquals("connecting", normal, c.get().requestedOrientation); link(true); assertEquals(normal, c.get().requestedOrientation)
+            repeat(4) { link(false); run(3_100) }; assertEquals("unreachable", normal, c.get().requestedOrientation)
+            shut(); prefs.padLaptops = emptyMap(); setUp()
+        }
     }
 
     @Test fun `mode, vibration and laptops are kept`() {

@@ -1,6 +1,6 @@
-# Game controller mode: design spec, v1.1
+# Game controller mode: design spec, v1.2
 
-Status: **approved by QA on 2026-12-31** (`docs/reviews/DESIGN_CONTROLLER_v1.1_QA.md`). Section 11 records how the findings on v1 were resolved. Adds a second mode to the app of `DESIGN.md` v2.1, which stays valid except for the changes listed in section 9. References such as "D 2.5" are to that document. **[device]** = can only be proven on real hardware.
+Status: **v1.2 approved by QA on 2026-12-31** (`docs/reviews/DESIGN_CONTROLLER_v1.2_QA.md`). Section 11 records how the findings on v1 were resolved. Adds a second mode to the app of `DESIGN.md` v2.1, which stays valid except for the changes listed in section 9. References such as "D 2.5" are to that document. **[device]** = can only be proven on real hardware.
 
 ## 1. Decisions
 
@@ -75,7 +75,7 @@ Windows learns the descriptor when it pairs and is not expected to read it again
 - On entering Keyboard while CONNECTED, focus `KeyCaptureView` and show the phone keyboard. In Controller mode the phone keyboard is never shown: not on connecting, nor on regaining focus.
 - Only the current mode's session gets input. Focus loss, `onPause`, `Stopped` and disconnecting release both.
 - While in Keyboard mode the laptop still lists a controller, always neutral. Harmless, but a game may show controller hints **[device]**.
-- **Orientation**: `SENSOR_LANDSCAPE` when the mode is CONTROLLER and the phase is CONNECTED, CONNECTING or UNREACHABLE, except while the panel of section 4 shows; otherwise the normal setting. So losing the link mid-game shows the usual panel without turning the screen.
+- **Orientation**: `SENSOR_LANDSCAPE` when the mode is CONTROLLER, the laptop wanted (`target ?: remembered`) is in `padLaptops`, and the phase is STARTING, CONNECTING, UNREACHABLE or CONNECTED; otherwise the normal setting. So neither losing the link mid-game nor coming back to the app turns the screen, and a laptop that still needs the panel of section 4 never turns it sideways first.
 - In CONNECTED with the controller showing: full screen, system bars hidden and shown for a moment by a swipe; content inside the display cutout's safe area; gesture exclusion on both side edges. Back needs a second press within 2 s, as in D 7. Screen on: as D 3.1.
 
 ## 6. Controller screen
@@ -182,7 +182,7 @@ Input is dropped while not connected. KEYBOARD and MORE are ordinary views drawn
 | C-5 | `PadLayout`: at 640×360, 800×360, 915×412 and 960×600 every control is inside the area and no two drawn controls overlap | JVM |
 | C-6 | Touch follows 6.2, at and on both sides of each limit: two sticks plus two buttons at once, A+B between them, sliding on the D-pad, floating stick centre, full strength in every direction from any landing point, double tap for L3 | JVM |
 | C-7 | Random touches: once all fingers are up or cancelled, the state is neutral | JVM |
-| C-8 | Switching mode, menu, focus loss and leaving the app release everything in both modes; connecting or regaining focus in Controller mode never shows the phone keyboard | JVM + build |
+| C-8 | Switching mode, menu, focus loss and leaving the app release everything in both modes; connecting or regaining focus in Controller mode never shows the phone keyboard; returning to the app in Controller mode with a laptop in `padLaptops` keeps the screen sideways from STARTING to CONNECTED | JVM + build |
 | C-9 | "One more step" appears only for a laptop not in `padLaptops`, goes away if `BOND_BONDED` arrives later, and stays if the link drops; both its buttons lead on; Keyboard mode stays available | build + DEV |
 | C-10 | All existing tests of D 10 still pass; after updating, Keyboard mode works with the old pairing (test this first, before pairing again) | JVM + DEV |
 | C-11 | Windows lists a game controller (`joy.cpl`), and every control moves the right axis or button there | DEV |
@@ -204,3 +204,5 @@ Numbers as in `docs/reviews/DESIGN_CONTROLLER_v1_QA.md`.
 | 9 | As proposed: version stored, panel evaluated again (4) |
 | 10 | As proposed: Pair again inside the help (6.3) |
 | 11, 12 | As proposed; a new D-pad direction vibrates (6.2, 10) |
+
+v1.2: reported by development while building v1.1. STARTING was missing from the orientation rule, so returning to the app could turn the screen upright and back; and a laptop awaiting the new pairing could turn it sideways before the panel.

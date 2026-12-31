@@ -459,8 +459,10 @@ class MainActivity : Activity(), HidController.Listener, InputUi, PadUi {
             keyboardWanted = type
             if (type) showKeyboard() else hideKeyboard()
         }
-        val sideways = mode == Mode.CONTROLLER && !stepShown &&
-            (state.phase == Phase.CONNECTED || state.phase == Phase.CONNECTING || state.phase == Phase.UNREACHABLE)
+        // From the start and while the link is down too, so that coming back to a game does not turn the screen.
+        val wanted = host ?: state.remembered
+        val sideways = mode == Mode.CONTROLLER && wanted != null && prefs.knowsPad(wanted.address) &&
+            state.phase in setOf(Phase.STARTING, Phase.CONNECTING, Phase.UNREACHABLE, Phase.CONNECTED)
         val turn = if (sideways) ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE else ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
         if (requestedOrientation != turn) requestedOrientation = turn
 

@@ -1,6 +1,6 @@
 # BT Keyboard + Trackpad: plan de pruebas, v3
 
-Fecha: 2026-12-31. Base: `docs/DESIGN.md` v2.1, **aprobado por QA**, criterios AC-1 a AC-26 (sección 10). La versión anterior del plan está en `docs/archive/TEST_PLAN_v1.md`. El build 1.0.1 (teclado y mouse) está aceptado; los resultados están en `docs/reports/`. La sección 8 cubre el modo control de `docs/DESIGN_CONTROLLER.md` v1.1, también aprobado por QA y todavía sin código.
+Fecha: 2026-12-31. Base: `docs/DESIGN.md` v2.1, **aprobado por QA**, criterios AC-1 a AC-26 (sección 10). La versión anterior del plan está en `docs/archive/TEST_PLAN_v1.md`. El build 1.0.1 (teclado y mouse) está aceptado; los resultados están en `docs/reports/`. La sección 8 cubre el modo control de `docs/DESIGN_CONTROLLER.md` v1.2, también aprobado por QA; el build 1.1.0 sigue la v1.1.
 
 ## 1. Dónde se prueba cada criterio
 
@@ -255,7 +255,7 @@ Es **grave** todo lo que deje una tecla o botón presionado, escriba algo distin
 
 Cada error se reporta con: versión, prueba, pasos, resultado esperado, resultado real, y modelo o versión de Windows si aplica. Tras una corrección se repite la prueba que falló y las de su mismo grupo.
 
-## 8. Modo control (`DESIGN_CONTROLLER.md` v1.1)
+## 8. Modo control (`DESIGN_CONTROLLER.md` v1.2)
 
 | AC | JVM | BUILD | DEVICE | Pruebas |
 |---|---|---|---|---|
@@ -306,7 +306,7 @@ Cada error se reporta con: versión, prueba, pasos, resultado esperado, resultad
 3. Cambiar de modo, abrir ⋮, perder el foco y salir: neutro en el reporte 3 y ceros en 1 y 2. El enlace no se corta al cambiar de modo.
 4. GIVE_UP y RECOVERED del teclado no sueltan el control. STALLED de cualquiera limpia ambos y reconecta. En modo boot no se envía el reporte 3 ni se reconecta.
 5. Volver a vincular desde CONNECTED y CONNECTING desconecta primero.
-6. Orientación por modo y fase. Modo, vibración y `padLaptops` se conservan al reabrir.
+6. Orientación: horizontal solo en modo Control, con la laptop en `padLaptops` y en STARTING, CONNECTING, UNREACHABLE o CONNECTED. Al volver a la app no gira de STARTING a CONNECTED; con una laptop fuera de la lista nunca gira. Modo, vibración y `padLaptops` se conservan al reabrir.
 7. Textos en los dos idiomas, etiquetas en cada control y los mismos 4 permisos.
 
 ### DEVICE
