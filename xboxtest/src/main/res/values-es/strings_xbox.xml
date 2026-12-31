@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="xbox_name">Prueba Xbox</string>
+    <string name="xbox_show">Mostrar control</string>
+    <string name="xbox_copy">Copiar reporte</string>
+    <string name="xbox_copied">Reporte copiado</string>
+    <string name="xbox_back">Vuelve atrás otra vez para ver la lista</string>
+    <string name="xbox_seconds">%1$s\u00A0s</string>
+    <string name="check_le">Este teléfono puede ofrecer Bluetooth LE</string>
+    <string name="check_hid">Servicio de control agregado</string>
+    <string name="check_info">Información del dispositivo agregada</string>
+    <string name="check_battery">Servicio de batería agregado</string>
+    <string name="check_advertising">Visible para la laptop</string>
+    <string name="check_laptop">Laptop conectada</string>
+    <string name="check_paired">Vinculada</string>
+    <string name="check_pnp">Identidad de Xbox leída (PnP ID)</string>
+    <string name="check_map">Mapa de reportes leído hasta el final</string>
+    <string name="check_subscribed">Laptop suscrita a las entradas</string>
+    <string name="check_rumble">Vibración recibida</string>
+    <string name="stat_reports">Reportes enviados: %1$d · fallidos: %2$d</string>
+    <string name="stat_rate">Máximo de reportes en un segundo: %1$d</string>
+    <string name="stat_time">Tiempo hasta que Android tomó un reporte: %1$s ms en promedio, %2$d ms el peor</string>
+    <string name="stat_late">Respuestas tardías: %1$d</string>
+    <string name="detail_no_name">sin el nombre, no cabe</string>
+    <string name="detail_code">código %1$s</string>
+    <string name="detail_refused">rechazado</string>
+    <string name="detail_gone">desconectada</string>
+    <string name="steps">1. Cierra la app real. En Windows, quita este teléfono. En los ajustes de Bluetooth del teléfono, olvida la laptop.\n\n2. Sal de los ajustes de Bluetooth del teléfono y quédate en esta app. En Windows: Agregar dispositivo &gt; Bluetooth, elige este teléfono y acepta el código en ambos. Si Windows dice que está vinculado pero el mapa de reportes sigue pendiente 30 segundos, quita el teléfono en Windows e intenta otra vez, máximo dos veces.\n\n3. En el Administrador de dispositivos, busca \"Bluetooth LE XINPUT compatible input device\". En Steam &gt; Parámetros &gt; Mando, mira si aparece como control de Xbox.\n\n4. Toca Mostrar control y prueba cada control en Steam. Gira una palanca rápido durante 10 segundos y suéltala: la laptop debe parar de inmediato. Luego juega 10 minutos.\n\n5. Sal de esta app y vuelve. Luego apaga y enciende el Bluetooth de la laptop. ¿Se reconecta sola?\n\n6. Abre la app real. ¿Todavía conectan el teclado y el mouse?\n\n7. Toca Copiar reporte y envíalo con tus respuestas.</string>
+</resources>

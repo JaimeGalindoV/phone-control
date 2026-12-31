@@ -321,3 +321,20 @@ Orden recomendado; P-D1 empieza **antes** de volver a vincular.
 | P-D5 | Con una palanca y un botón presionados: cambiar a Teclado, bajar las notificaciones y salir de la app | En `joy.cpl` todo vuelve a neutro | C-8 |
 
 El modo control se aprueba cuando pasan C-1 a C-14 y no quedan errores graves abiertos.
+
+## 9. App de prueba Xbox (`DESIGN_XBOX_TEST.md` v1.1)
+
+| ID | Dónde | Prueba | AC |
+|---|---|---|---|
+| X-MAP | JVM | 283 bytes iguales a 4.2, colecciones balanceadas, entrada de 16 bytes y salida de 8, cada campo en su lugar | X-1 |
+| X-REP | JVM | `XboxReport.of`: ejes en ±32767 y 0, gatillos 0 y 1023, hat 0 a 8, cada botón solo, neutro de 4.3 | X-2 |
+| X-SCH | JVM | Las pruebas de `PadScheduler` con los dos formatos | X-12, X-7 |
+| X-GATE | JVM | Uno en vuelo. Rechazo, estado fallido, 499 y 500 ms. Respuesta tardía y respuesta perdida (termina en `STALLED`). Soltar con un botón presionado y un reporte en vuelo, para éxito, fallo y tiempo agotado. Aleatoria: al soltar todo, lo último confirmado es neutro | X-4 |
+| X-GATT | BUILD | Orden, permisos y valores; el mapa leído en trozos de 1, 22 y 512 bytes, `offset` igual al tamaño y mayor; toda petición recibe una sola respuesta | X-3 |
+| X-SUB | BUILD | Suscribir, reconectar, `00 00` y `BOND_NONE`; nada sale antes de vincular | X-5 |
+| X-OTRO | BUILD | Un reloj conectado antes y otro después: el anuncio sigue y nunca se les llama `connect` ni `cancelConnection` | X-9 |
+| X-GIRO | BUILD | Abrir el control, girar y volver: misma actividad y mismo servidor | X-10 |
+| X-NOMBRE | BUILD | Nombre demasiado largo: anuncia sin él y lo dice | X-11 |
+| X-INF | BUILD | El reporte copiado no tiene direcciones, nombres ni texto | X-6 |
+| X-APP | BUILD | La app real pasa todas sus pruebas y su APK no cambia de permisos ni servicios | X-7 |
+| X-D | DEVICE | Pasos 2 a 7 de la sección 5; el resultado se clasifica de R1 a R6 | X-8 |

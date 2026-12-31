@@ -21,14 +21,19 @@ import com.btkeytrackpad.core.TouchPoint
 import com.btkeytrackpad.core.TouchType
 import kotlin.math.roundToInt
 
-/** The controller screen: one surface with all the controls, and the two ordinary buttons drawn above it. */
+/** The controller screen: one surface with all the controls, and the ordinary buttons drawn above it. No [onMenu], no menu button. */
 @SuppressLint("ViewConstructor")
-class ControllerView(context: Context, private val session: ControllerSession, onKeyboard: () -> Unit, onMenu: (View) -> Unit) : ViewGroup(context) {
+class ControllerView(
+    context: Context,
+    private val session: ControllerSession,
+    onKeyboard: () -> Unit,
+    onMenu: ((View) -> Unit)?,
+) : ViewGroup(context) {
     private val surface = Surface()
     private val density = resources.displayMetrics.density
     private var pad = PadLayout(640f, 360f)
     private val keyboard = topButton(R.drawable.ic_keyboard, R.string.pad_to_keyboard) { onKeyboard() }
-    private val more = topButton(R.drawable.ic_menu, R.string.menu) { onMenu(it) }
+    private val more = topButton(R.drawable.ic_menu, R.string.menu) { onMenu?.invoke(it) }
 
     /** Names for accessibility services. They lie under the surface and take no touches. */
     private val labels = LABELS.map { (place, name) -> place to View(context).apply { contentDescription = name(context) } }
@@ -38,6 +43,7 @@ class ControllerView(context: Context, private val session: ControllerSession, o
         addView(surface)
         addView(keyboard)
         addView(more)
+        if (onMenu == null) more.visibility = GONE
     }
 
     private fun topButton(icon: Int, name: Int, onTap: (View) -> Unit) = ImageButton(context).apply {
