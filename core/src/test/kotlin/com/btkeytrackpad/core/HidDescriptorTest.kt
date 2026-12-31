@@ -3,7 +3,7 @@ package com.btkeytrackpad.core
 import org.junit.Assert.*
 import org.junit.Test
 
-/** AC-1. Bytes are typed from DESIGN.md 2.2. */
+/** AC-1 and C-1. Bytes are typed from DESIGN.md 2.2 and DESIGN_CONTROLLER.md 3.1. */
 class HidDescriptorTest {
     private val spec = """
         05 01 09 06 A1 01 85 01
@@ -21,6 +21,17 @@ class HidDescriptorTest {
         05 01 09 30 09 31 09 38 15 81 25 7F 75 08 95 03 81 06
         05 0C 0A 38 02 15 81 25 7F 75 08 95 01 81 06
         C0 C0
+    """.trim().split(Regex("\\s+")).map { it.toInt(16).toByte() }.toByteArray()
+
+    private val padSpec = """
+        05 01 09 05 A1 01 85 03
+        09 01 A1 00 09 30 09 31 09 32 09 35
+        16 01 80 26 FF 7F 75 10 95 04 81 02 C0
+        09 33 09 34 15 00 26 FF 00 75 08 95 02 81 02
+        09 39 15 01 25 08 35 00 46 3B 01 65 14 75 04 95 01 81 42
+        65 00 35 00 45 00 81 03
+        05 09 19 01 29 0B 15 00 25 01 75 01 95 0B 81 02
+        75 05 95 01 81 03 C0
     """.trim().split(Regex("\\s+")).map { it.toInt(16).toByte() }.toByteArray()
 
     private data class Field(
@@ -63,6 +74,7 @@ class HidDescriptorTest {
                     bits[id to output] = off + size * count
                     usages = ArrayList()
                 }
+                0x34, 0x44, 0x64 -> Unit // physical range and unit
                 else -> fail("unexpected item %02X".format(head))
             }
         }
@@ -76,13 +88,31 @@ class HidDescriptorTest {
         return bits / 8
     }
 
-    @Test fun `bytes equal the spec`() = assertArrayEquals(spec, HidDescriptor.BYTES)
+    @Test fun `bytes equal the spec`() = assertArrayEquals(spec + padSpec, HidDescriptor.BYTES)
+
+    @Test fun `keyboard and mouse are where laptops already paired expect them`() {
+        assertEquals(134, spec.size)
+        assertEquals(232, HidDescriptor.BYTES.size)
+        assertEquals(2, HidDescriptor.VERSION)
+    }
+
+    @Test fun `controller fields match the report table`() {
+        val f = parse(HidDescriptor.BYTES).filter { it.report == 3 }
+        assertTrue(f.none { it.output })
+        assertEquals(PadState.SIZE, bytes(f, 3, false))
+        assertEquals(listOf(0, 64, 80, 84, 88, 99), f.map { it.bitOffset })
+        assertEquals(listOf(0x30, 0x31, 0x32, 0x35), f[0].usages); assertEquals(-32767 to 32767, f[0].min to f[0].max)
+        assertEquals(listOf(0x33, 0x34), f[1].usages); assertEquals(0 to 255, f[1].min to f[1].max)
+        assertEquals(listOf(0x39), f[2].usages); assertEquals(1 to 8, f[2].min to f[2].max); assertEquals("null state", 0x42, f[2].flags)
+        assertEquals(9, f[4].page); assertEquals((1..11).toList(), f[4].usages)
+        assertEquals("padding", listOf(3, 3), listOf(f[3].flags, f[5].flags))
+    }
 
     @Test fun `report ids and sizes`() {
         val f = parse(HidDescriptor.BYTES)
         assertEquals(1, HidDescriptor.ID_KEYBOARD)
         assertEquals(2, HidDescriptor.ID_MOUSE)
-        assertEquals(setOf(1, 2), f.map { it.report }.toSet())
+        assertEquals(setOf(1, 2, 3), f.map { it.report }.toSet())
         assertEquals(8, bytes(f, 1, false))
         assertEquals(1, bytes(f, 1, true))
         assertEquals(5, bytes(f, 2, false))

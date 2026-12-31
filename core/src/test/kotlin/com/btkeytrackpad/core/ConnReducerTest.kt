@@ -151,7 +151,12 @@ class ConnReducerTest {
     }
 
     @Test fun `pair again`() {
-        val r = ready(a).on(PairAgainTapped).phase(Phase.SETUP).did(Forget); assertEquals("Thunderobot", r.s.removeFirstName); assertFalse(r.s.pairingWanted); assertTrue(r.timers.isEmpty())
+        // While linked, the laptop is let go first.
+        for (w in listOf(ready(a).on(HostConnected(a)).phase(Phase.CONNECTED), ready(a).phase(Phase.CONNECTING))) {
+            w.on(PairAgainTapped).phase(Phase.SETUP).did(Disconnect(a), Forget); assertEquals("Thunderobot", w.s.removeFirstName); assertTrue(w.timers.isEmpty())
+            w.on(HostDisconnected(a.address)).phase(Phase.SETUP).on(ConnectTapped).did(RequestDiscoverable)
+        }
+        val r = ready(a).on(PairAgainTapped).phase(Phase.SETUP).did(Disconnect(a), Forget); assertEquals("Thunderobot", r.s.removeFirstName); assertFalse(r.s.pairingWanted); assertTrue(r.timers.isEmpty())
         r.on(ConnectTapped).did(RequestDiscoverable); assertNull(r.s.removeFirstName)
     }
 

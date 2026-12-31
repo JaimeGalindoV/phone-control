@@ -13,8 +13,8 @@ android {
         applicationId = "com.btkeytrackpad"
         minSdk = 28
         targetSdk = 35
-        versionCode = 2
-        versionName = "1.0.1"
+        versionCode = 4
+        versionName = "1.1.1"
     }
 
     compileOptions {

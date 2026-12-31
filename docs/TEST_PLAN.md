@@ -1,6 +1,6 @@
-# BT Keyboard + Trackpad: plan de pruebas, v2
+# BT Keyboard + Trackpad: plan de pruebas, v3
 
-Fecha: 2026-12-31. Base: `docs/DESIGN.md` v2.1, **aprobado por QA**, criterios AC-1 a AC-26 (sección 10). La versión anterior del plan está en `docs/archive/TEST_PLAN_v1.md`. Ninguna prueba de este plan se ha ejecutado todavía. Desarrollo informa de 106 pruebas JVM propias que pasan sobre `:core`, escritas antes de aprobar este diseño; QA no las ha revisado.
+Fecha: 2026-12-31. Base: `docs/DESIGN.md` v2.1, **aprobado por QA**, criterios AC-1 a AC-26 (sección 10). La versión anterior del plan está en `docs/archive/TEST_PLAN_v1.md`. El build 1.0.1 (teclado y mouse) está aceptado; los resultados están en `docs/reports/`. La sección 8 cubre el modo control de `docs/DESIGN_CONTROLLER.md` v1.2, también aprobado por QA; el build 1.1.0 sigue la v1.1.
 
 ## 1. Dónde se prueba cada criterio
 
@@ -254,3 +254,70 @@ Párrafo para D-05:
 Es **grave** todo lo que deje una tecla o botón presionado, escriba algo distinto de lo tecleado, impida conectar o exponga texto escrito.
 
 Cada error se reporta con: versión, prueba, pasos, resultado esperado, resultado real, y modelo o versión de Windows si aplica. Tras una corrección se repite la prueba que falló y las de su mismo grupo.
+
+## 8. Modo control (`DESIGN_CONTROLLER.md` v1.2)
+
+| AC | JVM | BUILD | DEVICE | Pruebas |
+|---|---|---|---|---|
+| C-1 Descriptor | ✔ | | P-D2 | P-HID |
+| C-2 Reporte 3 | ✔ | | P-D2 | P-HID |
+| C-3 `PadScheduler` | ✔ | | | P-SCH |
+| C-4 Envíos fallidos | ✔ | | | P-SCH |
+| C-5 Posiciones | ✔ | | | P-LAY |
+| C-6 Toque | ✔ | | P-D2 | P-TOQ |
+| C-7 Todo suelto al levantar | ✔ | | | P-TOQ |
+| C-8 Soltar al cambiar | ✔ | ✔ | P-D5 | P-TOQ, P-APP |
+| C-9 "Un paso más" | | ✔ | P-D1 | P-APP |
+| C-10 Teclado intacto | ✔ | | P-D1 | todas las J-* y B-* |
+| C-11 `joy.cpl` | | | ✔ | P-D2 |
+| C-12 Steam | | | ✔ | P-D3 |
+| C-13 10 minutos | | | ✔ | P-D4 |
+| C-14 Textos y permisos | | ✔ | | P-APP |
+
+### JVM
+**P-HID.** Bytes 0-133 idénticos a los de 2.2, total 232, colecciones balanceadas, reporte 3 de 13 bytes y reportes 1 y 2 sin cambios. `toReport`: cada campo por separado en su byte y bit; ejes en 0, 1, -1, ±32767 y fuera de rango; hat de 0 a 8; neutro = 13 ceros.
+
+**P-SCH.**
+1. Presionar y soltar entre dos ticks: 32 ms presionado (31 y 32). Doble toque: 16 ms suelto entre ambos (15 y 16).
+2. Lo mismo mientras una palanca cambia en cada tick: el botón se suelta a tiempo y la palanca no se retrasa.
+3. El plazo cuenta desde el primer envío correcto: con 3 fallos previos, empieza en el cuarto.
+4. Dos botones a la vez, uno esperando: el otro no se retrasa. Hat: cambio de dirección inmediato, y vuelta a ninguno 32 ms después del último cambio.
+5. Sin cambios no se envía nada, salvo una repetición a los 32 ms. Palancas: solo sale el valor más nuevo.
+6. Fallo: el tick siguiente lleva el estado actual. 1999 y 2000 ms → `STALLED` una vez; un éxito intermedio reinicia la cuenta. Nunca `GIVE_UP` ni `RECOVERED`.
+7. `releaseAll` a mitad de todo: neutro, y se reenvía si falla. `clear` no envía nada.
+8. Aleatoria: ninguna pulsación se pierde, y al final el último reporte coincide con el último estado pedido.
+
+**P-LAY.** A 640×360, 800×360, 844×380, 915×412 y 960×600: todo dentro del área, nada dibujado se encima, `k` nunca pasa de 1.35 y el bloque queda centrado si sobra altura. `hit` en el centro de cada control, en su borde y fuera; en las zonas compartidas gana el orden de 6.1.
+
+**P-TOQ.**
+1. Límites, justo debajo, en el valor y encima: 40 de A/B/X/Y, 12 de la cruceta, 0.08 y 1 de las palancas, 200 y 250 ms del doble toque. Con `k` = 1 y 1.144.
+2. A, A+B, B al deslizar; el centro del grupo no presiona nada; nunca dos opuestos.
+3. Cruceta: las 8 direcciones y sus fronteras; sigue al salirse del borde.
+4. Palancas: tocar en el interior no mueve nada; desde cualquier punto de contacto se llega a ±32767 en las 8 direcciones sin salir del área segura.
+5. Dos palancas y dos botones a la vez, soltando en cualquier orden. Un segundo dedo en la misma palanca se ignora.
+6. L3 y R3 por doble toque y por botón, también con la palanca en movimiento.
+7. `CANCEL`, `releaseAll()`, `layout` nuevo y `onConnected`: neutro, y los dedos que siguen apoyados se ignoran hasta levantarlos.
+8. Aleatoria con hasta 5 dedos: al levantar todos, el estado es neutro.
+9. Sin conexión no se envía nada.
+
+### BUILD (`P-APP`, con el Bluetooth simulado de `QaHidTest`)
+1. Panel "Un paso más": aparece si la laptop no está en `padLaptops` o tiene una versión anterior; desaparece si `BOND_BONDED` llega después; sigue en CONNECTING si se cae el enlace; sus dos botones avanzan. Un primer enlace nuevo nunca lo muestra. `BOND_NONE` borra la dirección.
+2. Al conectar o recuperar el foco en modo Control no se abre el teclado del teléfono. Al volver a Teclado sí.
+3. Cambiar de modo, abrir ⋮, perder el foco y salir: neutro en el reporte 3 y ceros en 1 y 2. El enlace no se corta al cambiar de modo.
+4. GIVE_UP y RECOVERED del teclado no sueltan el control. STALLED de cualquiera limpia ambos y reconecta. En modo boot no se envía el reporte 3 ni se reconecta.
+5. Volver a vincular desde CONNECTED y CONNECTING desconecta primero.
+6. Orientación: horizontal solo en modo Control, con la laptop en `padLaptops` y en STARTING, CONNECTING, UNREACHABLE o CONNECTED. Al volver a la app no gira de STARTING a CONNECTED; con una laptop fuera de la lista nunca gira. Modo, vibración y `padLaptops` se conservan al reabrir.
+7. Textos en los dos idiomas, etiquetas en cada control y los mismos 4 permisos.
+
+### DEVICE
+Orden recomendado; P-D1 empieza **antes** de volver a vincular.
+
+| ID | Pasos | Se aprueba si | AC |
+|---|---|---|---|
+| P-D1 | Instalar encima de 1.0.1 y usar el teclado y el trackpad sin tocar nada más. Luego elegir Control y seguir "Un paso más" | Teclado y trackpad funcionan con el enlace anterior. Tras volver a vincular, el control se abre solo y el teclado sigue funcionando | C-9, C-10 |
+| P-D2 | En Windows, `Win + R`, `joy.cpl`, Propiedades. Probar cada botón, gatillo, palanca y la cruceta | Cada control mueve solo su eje o botón, y vuelve al centro al soltar | C-11 |
+| P-D3 | En Steam, activar la compatibilidad con mandos genéricos, asignar los botones y usar la prueba de mando. Luego jugar 10 minutos | Steam reconoce todos los controles y no hay entradas equivocadas ni perdidas | C-12 |
+| P-D4 | 10 minutos con los dos pulgares, incluidos los bordes | Nada se queda presionado, no se activan gestos del sistema y no hay retraso molesto | C-13 |
+| P-D5 | Con una palanca y un botón presionados: cambiar a Teclado, bajar las notificaciones y salir de la app | En `joy.cpl` todo vuelve a neutro | C-8 |
+
+El modo control se aprueba cuando pasan C-1 a C-14 y no quedan errores graves abiertos.

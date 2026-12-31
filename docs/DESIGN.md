@@ -1,6 +1,6 @@
 # BT Keyboard + Trackpad: design spec, v2.1
 
-Status: **approved by QA on 2026-12-31** (`docs/reviews/DESIGN_v2.1_QA.md`), with its four wording notes applied. Development builds from this and QA tests against it. Section 11 records how each finding was resolved. Earlier versions are in `docs/archive/`. Anything marked **[device]** can only be proven on real hardware.
+Status: **approved by QA on 2026-12-31** (`docs/reviews/DESIGN_v2.1_QA.md`), with its four wording notes applied. Development builds from this and QA tests against it. Section 11 records how each finding was resolved. The game controller mode is in `docs/DESIGN_CONTROLLER.md`; its section 9 changes a few rules here. Earlier versions are in `docs/archive/`. Anything marked **[device]** can only be proven on real hardware.
 
 ## 1. Fixed choices
 

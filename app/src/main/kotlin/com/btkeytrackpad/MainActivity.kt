@@ -3,6 +3,7 @@ package com.btkeytrackpad
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.app.AlertDialog
 import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothManager
@@ -11,6 +12,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
@@ -21,8 +23,10 @@ import android.os.Looper
 import android.os.SystemClock
 import android.provider.Settings
 import android.view.Gravity
+import android.view.HapticFeedbackConstants
 import android.view.View
 import android.view.WindowInsets
+import android.view.WindowInsetsController
 import android.view.WindowManager
 import android.view.inputmethod.InputMethodManager
 import android.widget.FrameLayout
@@ -35,19 +39,24 @@ import com.btkeytrackpad.core.ConnEffect
 import com.btkeytrackpad.core.ConnEvent
 import com.btkeytrackpad.core.ConnReducer
 import com.btkeytrackpad.core.ConnState
+import com.btkeytrackpad.core.ControllerSession
+import com.btkeytrackpad.core.HidDescriptor
 import com.btkeytrackpad.core.HostLeds
 import com.btkeytrackpad.core.InputSession
 import com.btkeytrackpad.core.InputUi
 import com.btkeytrackpad.core.LayoutId
+import com.btkeytrackpad.core.PadState
+import com.btkeytrackpad.core.PadUi
 import com.btkeytrackpad.core.Phase
 import com.btkeytrackpad.core.TimerId
 
-/** The one screen: runs the connection's effects, draws its state and hands input to [InputSession]. */
+/** The one screen: runs the connection's effects, draws its state and hands input to [InputSession] or [ControllerSession]. */
 @SuppressLint("MissingPermission") // Bluetooth calls go through bluetooth()
-class MainActivity : Activity(), HidController.Listener, InputUi {
+class MainActivity : Activity(), HidController.Listener, InputUi, PadUi {
     private lateinit var prefs: Prefs
     private lateinit var hid: HidController
     private lateinit var session: InputSession
+    private lateinit var padSession: ControllerSession
     private var adapter: BluetoothAdapter? = null
     private lateinit var imm: InputMethodManager
 
@@ -68,8 +77,20 @@ class MainActivity : Activity(), HidController.Listener, InputUi {
     private lateinit var notice: TextView
     private lateinit var keyRow: KeyRowView
     private lateinit var panel: SetupPanelView
+    private lateinit var controller: ControllerView
+    private lateinit var modeButtons: Map<Mode, ImageButton>
 
+    private var mode = Mode.KEYBOARD
     private var connected = false
+
+    /** Keyboard mode and connected. */
+    private var typing = false
+
+    /** Controller mode and connected to a laptop that knows it. */
+    private var playing = false
+
+    /** The panel that asks to pair once more for the controller. */
+    private var stepShown = false
     private var keyboardWanted = false
     private var keyboardVisible = false
     private var tallest = 0
@@ -85,7 +106,9 @@ class MainActivity : Activity(), HidController.Listener, InputUi {
         imm = getSystemService(InputMethodManager::class.java)
         adapter = getSystemService(BluetoothManager::class.java)?.adapter
         hid = HidController(this, adapter, this)
+        mode = prefs.mode
         capture = KeyCaptureView(this)
+        padSession = ControllerSession(hid, this)
         session = InputSession(prefs.layout, hid, this)
         session.sensitivity = prefs.sensitivity
         session.naturalScroll = prefs.naturalScroll
@@ -104,13 +127,14 @@ class MainActivity : Activity(), HidController.Listener, InputUi {
         // The laptop may have been forgotten in the phone's settings meanwhile.
         val known = prefs.remembered
         if (known != null && on && hasPermission() && bluetooth(true) { adapter?.bondedDevices.orEmpty().any { it.address == known.address } } == false) {
+            forgetPad(known.address)
             dispatch(ConnEvent.Unbonded(known.address))
         }
     }
 
     override fun onPause() {
         super.onPause()
-        session.releaseAll()
+        releaseInput()
     }
 
     override fun onStop() {
@@ -127,7 +151,12 @@ class MainActivity : Activity(), HidController.Listener, InputUi {
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
-        if (!hasFocus) session.releaseAll() else if (connected && keyboardWanted) showKeyboard()
+        if (!hasFocus) releaseInput() else if (typing && keyboardWanted) showKeyboard()
+    }
+
+    private fun releaseInput() {
+        session.releaseAll()
+        padSession.releaseAll()
     }
 
     @Deprecated("Deprecated in Java")
@@ -246,6 +275,8 @@ class MainActivity : Activity(), HidController.Listener, InputUi {
         val device: BluetoothDevice = intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE) ?: return
         val now = intent.getIntExtra(BluetoothDevice.EXTRA_BOND_STATE, 0)
         val before = intent.getIntExtra(BluetoothDevice.EXTRA_PREVIOUS_BOND_STATE, 0)
+        if (now == BluetoothDevice.BOND_BONDED && state.registered) rememberPad(device.address)
+        if (now == BluetoothDevice.BOND_NONE) forgetPad(device.address)
         bluetooth(Unit) {
             if (now == BluetoothDevice.BOND_BONDED) {
                 if (device.mayBeComputer()) dispatch(ConnEvent.Bonded(device.toHost()))
@@ -254,6 +285,18 @@ class MainActivity : Activity(), HidController.Listener, InputUi {
             }
         }
         dispatch(ConnEvent.BondedList(bondedComputers()))
+    }
+
+    /** This laptop has read the descriptor that includes the controller. */
+    private fun rememberPad(address: String) {
+        prefs.padLaptops += address to HidDescriptor.VERSION
+        render()
+    }
+
+    private fun forgetPad(address: String) {
+        if (address !in prefs.padLaptops) return
+        prefs.padLaptops -= address
+        render()
     }
 
     private fun bondedComputers() = if (!hasPermission()) emptyList() else bluetooth(emptyList()) {
@@ -292,18 +335,23 @@ class MainActivity : Activity(), HidController.Listener, InputUi {
             background = keyBackground(this, R.color.key)
             setOnClickListener { chooseLayout(it) }
         }
+        modeButtons = mapOf(
+            Mode.KEYBOARD to modeButton(Mode.KEYBOARD, R.drawable.ic_keyboard, R.string.mode_keyboard),
+            Mode.CONTROLLER to modeButton(Mode.CONTROLLER, R.drawable.ic_gamepad, R.string.mode_controller),
+        )
         val status = LinearLayout(this).apply {
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(12), 0, 0, 0)
             addView(dotView, LinearLayout.LayoutParams(dp(10), dp(10)).apply { marginEnd = dp(10) })
             addView(title, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-            addView(chip, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.MATCH_PARENT))
+            for (b in modeButtons.values) addView(b, LinearLayout.LayoutParams(dp(48), LinearLayout.LayoutParams.MATCH_PARENT))
+            addView(chip, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.MATCH_PARENT).apply { marginStart = dp(4) })
             addView(
                 ImageButton(context).apply {
                     setImageResource(R.drawable.ic_menu)
                     contentDescription = getString(R.string.menu)
                     background = keyBackground(this, R.color.background)
-                    setOnClickListener { openMenu(it) }
+                    setOnClickListener { if (mode == Mode.CONTROLLER) openPadMenu(it) else openMenu(it) }
                 },
                 LinearLayout.LayoutParams(dp(48), LinearLayout.LayoutParams.MATCH_PARENT),
             )
@@ -347,7 +395,8 @@ class MainActivity : Activity(), HidController.Listener, InputUi {
         }
         keyRow = KeyRowView(this, session, ::toggleKeyboard)
         panel = SetupPanelView(this, ::dispatch)
-        screen = ScreenLayout(this, status, pad, keyRow, panel, spareButton)
+        controller = ControllerView(this, padSession, onKeyboard = { setMode(Mode.KEYBOARD) }, onMenu = ::openPadMenu)
+        screen = ScreenLayout(this, status, pad, keyRow, panel, spareButton, controller)
         setContentView(screen)
 
         if (Build.VERSION.SDK_INT >= 30) {
@@ -371,23 +420,87 @@ class MainActivity : Activity(), HidController.Listener, InputUi {
         showLayout()
     }
 
+    private fun modeButton(m: Mode, icon: Int, name: Int) = ImageButton(this).apply {
+        setImageResource(icon)
+        contentDescription = getString(name)
+        setOnClickListener { setMode(m) }
+    }
+
+    /** Only the screen changes: the laptop always sees keyboard, mouse and controller. */
+    private fun setMode(m: Mode) {
+        if (m == mode) return
+        releaseInput()
+        mode = m
+        prefs.mode = m
+        render()
+    }
+
     private fun render() {
         val now = state.started && state.phase == Phase.CONNECTED
+        val host = state.target
+        // Once shown it stays while the link is down, so removing the phone in Windows first does not take it away.
+        stepShown = mode == Mode.CONTROLLER && host != null && !prefs.knowsPad(host.address) &&
+            (now || stepShown && state.phase == Phase.CONNECTING)
         if (now != connected) {
             connected = now
-            hid.setActive(if (now) state.target else null)
+            hid.setActive(if (now) host else null)
             session.onConnected(now)
-            screen.setConnected(now)
-            keyboardWanted = now
-            if (now) showKeyboard() else hideKeyboard()
         }
+        val play = now && mode == Mode.CONTROLLER && !stepShown
+        if (play != playing) {
+            playing = play
+            padSession.onConnected(play)
+            showSystemBars(!play)
+        }
+        val type = now && mode == Mode.KEYBOARD
+        screen.show(if (play) ScreenLayout.Content.CONTROLLER else if (type) ScreenLayout.Content.TRACKPAD else ScreenLayout.Content.PANEL)
+        if (type != typing) {
+            typing = type
+            keyboardWanted = type
+            if (type) showKeyboard() else hideKeyboard()
+        }
+        // From the start and while the link is down too, so that coming back to a game does not turn the screen.
+        val wanted = host ?: state.remembered
+        val sideways = mode == Mode.CONTROLLER && wanted != null && prefs.knowsPad(wanted.address) &&
+            state.phase in setOf(Phase.STARTING, Phase.CONNECTING, Phase.UNREACHABLE, Phase.CONNECTED)
+        val turn = if (sideways) ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE else ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        if (requestedOrientation != turn) requestedOrientation = turn
+
+        for ((m, b) in modeButtons) {
+            b.isSelected = m == mode
+            b.background = keyBackground(b, if (m == mode) R.color.accent else R.color.key)
+            b.setColorFilter(getColor(if (m == mode) R.color.on_accent else R.color.text))
+        }
+        chip.visibility = if (mode == Mode.KEYBOARD) View.VISIBLE else View.GONE
         dot.setColor(getColor(if (now) R.color.accent else R.color.dot_off))
         dotView.contentDescription = getString(if (now) R.string.connected else R.string.not_connected)
         title.text = (state.target ?: state.remembered)?.name.orEmpty()
-        if (!now) panel.show(state, phoneName(), visibleUntil)
+        if (stepShown) panel.showControllerStep(host!!.name) { rememberPad(host.address) } else if (!now) panel.show(state, phoneName(), visibleUntil)
 
         if (state.started && state.keepScreenOn) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+    }
+
+    private fun showSystemBars(visible: Boolean) {
+        if (Build.VERSION.SDK_INT >= 30) {
+            val bars = window.insetsController ?: return
+            bars.systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            if (visible) bars.show(WindowInsets.Type.systemBars()) else bars.hide(WindowInsets.Type.systemBars())
+        } else {
+            @Suppress("DEPRECATION")
+            window.decorView.systemUiVisibility = if (visible) 0 else
+                View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or View.SYSTEM_UI_FLAG_FULLSCREEN or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+        }
+    }
+
+    // --- controller ---
+
+    override fun padChanged(state: PadState) {
+        if (::controller.isInitialized) controller.show(state)
+    }
+
+    override fun pressed() {
+        if (prefs.padVibration) controller.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
     }
 
     // --- phone keyboard ---
@@ -395,7 +508,7 @@ class MainActivity : Activity(), HidController.Listener, InputUi {
     private fun showKeyboard() {
         keyboardWanted = true
         capture.post {
-            if (!connected || !keyboardWanted) return@post
+            if (!typing || !keyboardWanted) return@post
             capture.requestFocus()
             imm.showSoftInput(capture, 0)
         }
@@ -497,6 +610,35 @@ class MainActivity : Activity(), HidController.Listener, InputUi {
             true
         }
         show()
+    }
+
+    private fun openPadMenu(anchor: View) = PopupMenu(this, anchor).run {
+        padSession.releaseAll()
+        menu.add(R.string.pad_vibration).setCheckable(true).setChecked(prefs.padVibration).setOnMenuItemClickListener {
+            prefs.padVibration = !prefs.padVibration
+            true
+        }
+        menu.add(R.string.pad_help).setOnMenuItemClickListener {
+            showPadHelp()
+            true
+        }
+        menu.add(R.string.menu_change).setEnabled(state.remembered != null || state.target != null).setOnMenuItemClickListener {
+            dispatch(ConnEvent.ChangeLaptopTapped)
+            true
+        }
+        show()
+    }
+
+    private fun showPadHelp() {
+        padSession.releaseAll()
+        val dialog = AlertDialog.Builder(this)
+            .setTitle(R.string.pad_help)
+            .setMessage(listOf(R.string.pad_help_1, R.string.pad_help_2, R.string.pad_help_3, R.string.pad_help_4).joinToString("\n\n") { getString(it) })
+            .setPositiveButton(android.R.string.ok, null)
+        if (state.remembered != null || state.target != null) {
+            dialog.setNegativeButton(R.string.pair_again) { _, _ -> dispatch(ConnEvent.PairAgainTapped) }
+        }
+        dialog.show()
     }
 
     private companion object {

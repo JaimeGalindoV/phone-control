@@ -307,7 +307,7 @@ object ConnReducer {
         val host = s.goalHost ?: return s.stay()
         return s.copy(
             phase = Phase.SETUP, remembered = null, target = null, attempt = 0, retryPending = false, removeFirstName = host.name,
-        ).with(cancelAll() + ConnEffect.Forget)
+        ).with(disconnectIfLinked(s) + cancelAll() + ConnEffect.Forget)
     }
 
     private fun changeLaptop(s: ConnState): Transition {
